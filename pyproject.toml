@@ -1,0 +1,22 @@
+[project]
+name = "cooked"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "imageio-ffmpeg>=0.8.2",
+    "pillow>=13.0.0",
+    "pyside6-essentials>=6.12.1",
+    "yt-dlp[default]>=2026.12.12",
+]
+
+[project.optional-dependencies]
+analysis = [
+    "av>=14,<17",
+    "faster-whisper>=1.2.1",
+    "rapidocr-onnxruntime>=1.4.4",
+]
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+]

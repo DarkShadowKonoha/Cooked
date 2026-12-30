@@ -1,0 +1,116 @@
+import os
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["QSG_RHI_BACKEND"] = "software"
+
+from fractions import Fraction
+from pathlib import Path
+import tempfile
+import unittest
+
+from PIL import Image
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression
+from PySide6.QtCore import QUrl
+
+from main import Library, ROOT
+from recipe import canonical, parse, scale
+
+
+class RecipeTests(unittest.TestCase):
+    def test_normalize(self):
+        for url in ("https://youtu.be/abcdefghijk?t=4", "https://youtube.com/shorts/abcdefghijk?si=1"):
+            self.assertEqual(canonical(url), "https://www.youtube.com/watch?v=abcdefghijk")
+        self.assertEqual(canonical("https://instagram.com/reel/abcdef/?igsh=1"), "https://www.instagram.com/reel/abcdef/")
+        for url in ("file:///test", "https://youtube.com.example.com/watch?v=abcdefghijk", "https://youtube.com/playlist"):
+            with self.assertRaises(ValueError):
+                canonical(url)
+
+    def test_portions(self):
+        for text, result in [("1½ cups | 190g flour", "2 1/4 cups | 285g flour"),
+                             ("2–3 eggs", "3–4 1/2 eggs"), ("1 1/3 tbsp", "2 tbsp"),
+                             ("salt to taste", "salt to taste"), ("0.5 g ginger", "3/4 g ginger")]:
+            self.assertEqual(scale(text, Fraction(3, 2)), result)
+            self.assertEqual(scale(text, Fraction(1)), text)
+
+    def test_caption(self):
+        self.assertEqual(parse("This recipe makes enough for 3-4 people")["servings"], 0)
+        data = parse("Ingredients for about 2 servings:\n* 2 bananas\n* 3–6 g cinnamon\nInstructions:\n1. Mix.\n2. Cook.\nNutrition facts:\n120 kcal")
+        self.assertEqual(data, dict(servings=2, ingredients="2 bananas\n3–6 g cinnamon", steps="Mix.\nCook."))
+
+
+class DesktopTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.library = Library(self.root)
+        self.addCleanup(self.library.db.close)
+        self.engine = QQmlApplicationEngine()
+        self.engine.rootContext().setContextProperty("library", self.library)
+        self.engine.load(ROOT / "Main.qml")
+        self.window = self.engine.rootObjects()[0]
+        self.addCleanup(self.window.close)
+
+    def js(self, source):
+        expr = QQmlExpression(self.engine.contextForObject(self.window), self.window, source)
+        value, _ = expr.evaluate()
+        if expr.hasError():
+            self.fail(expr.error().toString())
+        self.app.processEvents()
+        return value
+
+    def test_desktop(self):
+        self.js('importer.open()')
+        self.js('importer.close(); review({title:"Soup", evidence:"Serves 2\\nIngredients\\n1 cup stock\\nMethod\\nBoil."})')
+        self.js('let data = library.parseText(original.text); ingredients.text=data.ingredients; method.text=data.steps; portion.value=data.servings')
+        self.js('saveAction.clicked()')
+        self.assertEqual(self.js("page"), "recipe")
+        self.assertEqual(self.js("dish.steps"), "Boil.")
+        self.js('servings.value=4; servings.valueModified()')
+        self.assertEqual(self.js("servings.value"), 4)
+        self.js("browse()")
+        self.js('search.text="stock"')
+        self.assertEqual(self.js("filtered.length"), 1)
+        self.js("openDish(rows[0])")
+        self.assertEqual(self.js("servings.value"), 4)
+        self.js("review(dish)")
+        self.js("choose(0)")
+        self.js("gallery.close(); browse()")
+
+    def test_photos_and_restart(self):
+        picture = self.root / "source.png"
+        Image.new("RGB", (200,200), "red").save(picture)
+        item = self.library.save(dict(title="Soup", ingredients="1 egg", servings=2,
+                                     cover=picture.as_uri(), pictures=[picture.as_uri()]))
+        self.assertEqual(item["cover"], item["pictures"][0])
+        copied = Path(QUrl(item["cover"]).toLocalFile())
+        self.assertTrue(copied.exists())
+        self.library.preference(item["id"], "target", 4)
+        item = self.library.save(item)
+        self.assertFalse(copied.exists())
+        copied = Path(QUrl(item["cover"]).toLocalFile())
+        self.assertTrue(copied.exists())
+        self.js("openDish(rows[0])")
+        self.js("review(dish)")
+        self.js("choose(0)")
+        self.js("gallery.close(); openDish(dish)")
+        other = Library(self.root)
+        self.assertEqual(other.recipes()[0]["target"], 4)
+        other.remove(item["id"])
+        other.db.close()
+        self.assertFalse(copied.exists())
+        self.assertTrue(picture.exists())
+
+    def test_restricted(self):
+        self.js('importer.open(); link.text="https://instagram.com/reel/ABC12345678/"; checkedSource=library.normalize(link.text); importer.close()')
+        self.library.reviewed.emit({"warning":"Paste a caption."})
+        self.assertEqual(self.js("page"), "review")
+        self.assertEqual(self.js("source.text"), "https://www.instagram.com/reel/ABC12345678/")
+        self.js('nameField.text="Salad"; ingredients.text="Fresh mint"; saveAction.clicked()')
+        self.js("browse(); importLink('')")
+        self.assertEqual(self.js("page"), "recipe")
+        self.assertEqual(len(self.library.recipes()), 1)
