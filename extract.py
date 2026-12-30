@@ -6,7 +6,7 @@ import re
 import shutil
 import sys
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from PIL import Image, ImageOps
@@ -129,6 +129,25 @@ def analyze(path, folder, transcribe):
     return "\n".join(evidence), frames
 
 
+def resolve_share(link):
+    """Follow only Instagram share redirects, validating each target before requesting it."""
+    for _ in range(3):
+        if not link.startswith("https://www.instagram.com/share/"):
+            return link
+        progress("Opening Instagram share link…")
+        with requests.get(link, allow_redirects=False, stream=True, timeout=10) as response:
+            if not response.is_redirect:
+                break
+            target = urljoin(link, response.headers["Location"])
+        try:
+            link = canonical(target)
+        except ValueError:
+            break
+        if not link.startswith("https://www.instagram.com/"):
+            break
+    raise ValueError("Instagram could not open this share link. Copy the direct Reel or post link, or paste the caption.")
+
+
 def acquire(link, folder, deep=False, local=""):
     info, transcript, frames = {}, "", []
     warning, cover = "", ""
@@ -143,6 +162,7 @@ def acquire(link, folder, deep=False, local=""):
                     outtmpl=str(folder / "clip.%(ext)s"), format="best[height<=720]/best",
                     js_runtimes={"node": {}} if shutil.which("node") else {"deno": {}})
         try:
+            link = resolve_share(link)
             with YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(link, download=False)
                 if info.get("entries") is not None:

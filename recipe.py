@@ -28,10 +28,14 @@ def canonical(link):
                 video = path[1]
             if re.fullmatch(r"[\w-]{11}", video, re.ASCII):
                 return "https://www.youtube.com/watch?v=" + video
+        if host == "instagram.com" and path[0] == "share":
+            if len(path) == 2 or (len(path) == 3 and path[1] in ("reel", "p")):
+                if re.fullmatch(r"[\w-]{5,64}", path[-1], re.ASCII):
+                    return "https://www.instagram.com/" + "/".join(path)
         if host == "instagram.com" and path[0] in ("p", "reel", "reels", "tv") and len(path) > 1:
             if re.fullmatch(r"[\w-]{5,24}", path[1], re.ASCII):
                 return f"https://www.instagram.com/reel/{path[1]}/"
-    raise ValueError("Paste an HTTPS YouTube video, Short, Instagram post or Reel link.")
+    raise ValueError("Paste an HTTPS YouTube video, Short, Instagram post, Reel or share link.")
 
 
 def amount(raw):
@@ -87,10 +91,14 @@ def parse(text):
         if END.match(label):
             mode = ""
             continue
+        if re.match(r"^for (?:the )?.+:$", label, re.I):
+            mode = "items"
+            continue
         if label.endswith(":"):
             continue
         numbered = re.match(r"^(?:step\s*)?\d+[.)]\s+", line, re.I)
-        if numbered and (mode == "steps" or ACTION.match(line[numbered.end():])):
+        if numbered and (mode == "steps" or ACTION.match(line[numbered.end():])
+                         or (items and re.match(r"^1[.)]\s+[A-Z]", line))):
             line = line[numbered.end():]
             mode = "steps"
         elif ACTION.match(line) and (items or mode == "steps"):

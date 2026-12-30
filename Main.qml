@@ -182,6 +182,13 @@ ApplicationWindow {
         function onReviewed(row) {
             busy = false
             row.source = row.source || checkedSource
+            let saved = rows.find(r => row.source && r.source === row.source)
+            if (saved) {
+                library.cleanup()
+                openDish(saved)
+                notify("Already in your library")
+                return
+            }
             review(row)
         }
     }

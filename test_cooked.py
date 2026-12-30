@@ -6,6 +6,9 @@ from fractions import Fraction
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 from PIL import Image
 from PySide6.QtGui import QGuiApplication
@@ -13,10 +16,37 @@ from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression
 from PySide6.QtCore import QUrl
 
 from main import Library, ROOT
+from extract import resolve_share
 from recipe import canonical, parse, scale
 
 
 class RecipeTests(unittest.TestCase):
+    @patch("extract.requests.get")
+    def test_share_redirect(self, get):
+        link = canonical("https://www.instagram.com/share/AbC955x2z/?igsh=abc")
+        self.assertEqual(link, "https://www.instagram.com/share/AbC955x2z")
+        get.return_value = nullcontext(SimpleNamespace(is_redirect=True, headers={
+            "Location": "/reel/Dh123456789/?igsh=abc"
+        }))
+        self.assertEqual(resolve_share(link), "https://www.instagram.com/reel/Dh123456789/")
+        get.assert_called_once_with(link, allow_redirects=False, stream=True, timeout=10)
+
+    @patch("extract.requests.get")
+    def test_share_redirect_restrictions(self, get):
+        for location in ("https://example.org/reel/abcdef/", "/accounts/login/", "http://instagram.com/p/abcdef/"):
+            get.reset_mock()
+            get.return_value = nullcontext(SimpleNamespace(is_redirect=True, headers={"Location": location}))
+            with self.assertRaisesRegex(ValueError, "share link"):
+                resolve_share(canonical("https://instagram.com/share/Abcdef123"))
+            get.assert_called_once()
+        with self.assertRaises(ValueError):
+            canonical("https://instagram.com/share/abcdef/extra")
+
+    def test_grouped_caption(self):
+        data = parse("For the chicken:\n-2 thighs\n-Seasoning: paprika and salt\nFor the salad:\n-1 onion\n1. In a bowl, toss the chicken.\n2. Cook it.")
+        self.assertEqual(data["ingredients"].splitlines(), ["2 thighs", "Seasoning: paprika and salt", "1 onion"])
+        self.assertEqual(data["steps"].splitlines(), ["In a bowl, toss the chicken.", "Cook it."])
+
     def test_normalize(self):
         for url in ("https://youtu.be/abcdefghijk?t=4", "https://youtube.com/shorts/abcdefghijk?si=1"):
             self.assertEqual(canonical(url), "https://www.youtube.com/watch?v=abcdefghijk")
@@ -114,3 +144,12 @@ class DesktopTests(unittest.TestCase):
         self.js("browse(); importLink('')")
         self.assertEqual(self.js("page"), "recipe")
         self.assertEqual(len(self.library.recipes()), 1)
+
+    def test_share_import_dialog(self):
+        with patch.object(self.library, "start") as start:
+            self.js('importer.open(); link.text="https://www.instagram.com/share/AbC955x2z"; deep.checked=true; importLink("")')
+            start.assert_called_once_with("https://www.instagram.com/share/AbC955x2z", True, "")
+        self.assertTrue(self.js("busy"))
+        self.library.reviewed.emit({"source":"https://www.instagram.com/reel/Dh123456789/", "title":"Rice"})
+        self.assertEqual(self.js("page"), "review")
+        self.assertEqual(self.js("source.text"), "https://www.instagram.com/reel/Dh123456789/")
