@@ -115,14 +115,87 @@ def grocery_items(sources):
     return list(result.values())
 
 
+COMPONENT = re.compile(
+    r"^(?:for\s+(?:the\s+)?|ingredients?\s+for\s+(?:the\s+)?)(.+?)$"
+    r"|^(.+?)\s+ingredients?$", re.I)
+PART_NAME = re.compile(
+    r"^(?:(?:the|chocolate|cookie|cake|pie|pizza|vanilla|cream cheese|lemon|cheese|fruit|garlic|butter|nutella)\s+)*"
+    r"(?:filling|dough|batter|base|crust|topping|glaze|frosting|icing|sauce|marinade|dressing|"
+    r"garnish|rice|salad|chicken|cream|sponge|ganache|syrup|seasoning|assembly|toppings)$", re.I)
+
+
+def component_heading(line):
+    label = line.strip().strip("*_#•-–: \t")
+    label = re.sub(r"^[^\w]+", "", label).strip()
+    if not label or len(label) > 62 or AMOUNT.match(line):
+        return ""
+    wrapped = re.fullmatch(r"ingredients?\s*[:(\[–-]\s*(.+?)[)\]]?", label, re.I)
+    if wrapped and not AMOUNT.match(wrapped[1]):
+        label = "For " + wrapped[1]
+    match = COMPONENT.fullmatch(label)
+    if match:
+        name = (match[1] or match[2]).strip()
+        if re.match(r"(?:about |approx\.? )?\d|best results|more\b|serving\b", name, re.I):
+            return ""
+        if name.endswith((".", "!", "?")):
+            return ""
+        return name.capitalize() if name.isupper() else name[:1].upper() + name[1:]
+    if PART_NAME.fullmatch(label) and (line.endswith(":") or label.lower() not in ("rice", "salad", "chicken", "cream")):
+        return re.sub(r"^the ", "", label, flags=re.I).capitalize()
+    return ""
+
+
+def group_recipe(sections):
+    """Retain flat indexes for search, scaling and grocery snapshots."""
+    groups = []
+    for part in sections:
+        entry = {"name": part.get("name", "").strip()}
+        for field in ("ingredients", "steps"):
+            entry[field] = "\n".join(s.strip() for s in part.get(field, "").splitlines() if s.strip())
+        if entry["ingredients"] or entry["steps"]:
+            groups.append(entry)
+    flat = {field: "\n".join(g[field] for g in groups if g[field]) for field in ("ingredients", "steps")}
+    if len(groups) > 1 or (groups and groups[0]["name"]):
+        flat["components"] = groups
+    return flat
+
+
+def sections_for(row):
+    if row.get("components"):
+        return row["components"]
+    # Recover section labels from old drafts without overwriting edited amounts or methods.
+    groups = [dict(name="", ingredients="", steps="")]
+    by_name = {}
+    for field in ("ingredients", "steps"):
+        active = groups[0]
+        for raw in row.get(field, "").splitlines():
+            name = component_heading(raw.strip())
+            if name:
+                if name.casefold() not in by_name:
+                    by_name[name.casefold()] = dict(name=name, ingredients="", steps="")
+                    groups.append(by_name[name.casefold()])
+                active = by_name[name.casefold()]
+            elif raw.strip():
+                active[field] += raw.strip() + "\n"
+    if by_name and groups[0]["steps"] and not groups[0]["ingredients"]:
+        groups[0]["name"] = "General method"
+        groups.append(groups.pop(0))
+    return groups
+
+
 def parse(text):
-    items, steps = [], []
+    groups = {}
     servings = 0
     mode = ""
+
+    def select(name):
+        return groups.setdefault(name.casefold(), dict(name=name, items=[], steps=[]))
+
+    active = select("")
     for raw in text.splitlines():
         line = raw.strip().lstrip("*•-–✓✔ \t")
-        label = re.sub(r"^[^\w]+", "", line)
-        if not label or "http" in line or line.startswith(("#","@")):
+        label = re.sub(r"^[^\w]+", "", line).rstrip(" *:")
+        if not label or "http" in line or line.startswith("@") or (line.startswith("#") and not line.startswith("# ")):
             continue
         if YIELD_RANGE.search(label):
             if not label.lower().startswith("ingredient"):
@@ -131,32 +204,54 @@ def parse(text):
             servings = servings or int(found[1] or found[2])
             if not label.lower().startswith("ingredient"):
                 continue
-        if re.match(r"^(?:ingredients?|what you(?:'ll)? need)\b", label, re.I):
-            mode = "items"
-            continue
-        if METHOD.match(label):
+        specific = re.fullmatch(r"(?:to (?:make|prepare)|making|preparing)\s+(?:the\s+)?(.+?)", label, re.I)
+        suffix = re.fullmatch(r"(.+?)\s+(?:instructions|method|directions|steps)", label, re.I)
+        if specific or suffix:
+            part = (specific or suffix)[1].strip()
+            if part.casefold() in groups or line.endswith(":"):
+                active = select(part[:1].upper()+part[1:])
+                mode = "steps"
+                continue
+        method = METHOD.match(label)
+        if method:
+            qualifier = re.sub(r"^for\s+(?:the\s+)?", "", label[method.end():].strip(" :–-"), flags=re.I)
+            if qualifier and qualifier.casefold() in groups:
+                active = groups[qualifier.casefold()]
+            elif sum(bool(g["items"]) for g in groups.values()) > 1 and not any(g["steps"] for g in groups.values()):
+                active = select("General method")
+            elif mode != "items" or not active["items"]:
+                active = select("")
             mode = "steps"
             continue
         if END.match(label):
             mode = ""
             continue
-        if re.match(r"^for (?:the )?.+:$", label, re.I):
+        name = component_heading(line)
+        if name:
+            active = select(name)
+            mode = "steps" if name.lower() == "assembly" or (mode == "steps" and active["items"]) else "items"
+            continue
+        if re.match(r"^(?:ingredients?|what you(?:'ll)? need)\b", label, re.I):
+            if mode == "steps" and active["steps"]:
+                active = select("")
             mode = "items"
             continue
-        if label.endswith(":"):
+        if line.endswith(":"):
             continue
         numbered = re.match(r"^(?:step\s*)?\d+[.)]\s+", line, re.I)
         if numbered and (mode == "steps" or ACTION.match(line[numbered.end():])
-                         or (items and re.match(r"^1[.)]\s+[A-Z]", line))):
+                         or (active["items"] and re.match(r"^1[.)]\s+[A-Z]", line))):
             line = line[numbered.end():]
             mode = "steps"
-        elif ACTION.match(line) and (items or mode == "steps"):
+        elif ACTION.match(line) and (active["items"] or mode == "steps"):
             mode = "steps"
         if mode == "steps":
-            steps.append(line)
+            active["steps"].append(line)
         elif mode == "items" or (AMOUNT.match(line) and not re.match(
                 r"^\d+([:.]\d+|,\d{3}|\s*(?:kcal|minutes?|mins?|seconds?|hours?|°|calories|%))", line, re.I)):
-            items.append(line)
-        elif items and re.match(r"^(?:pinch|some|salt|pepper|oil|butter)\b", line, re.I):
-            items.append(line)
-    return dict(ingredients="\n".join(items), steps="\n".join(steps), servings=servings)
+            active["items"].append(line)
+        elif active["items"] and re.match(r"^(?:pinch|some|salt|pepper|oil|butter)\b", line, re.I):
+            active["items"].append(line)
+    parts = [dict(name=g["name"], ingredients="\n".join(g["items"]), steps="\n".join(g["steps"]))
+             for g in groups.values()]
+    return dict(**group_recipe(parts), servings=servings)

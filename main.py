@@ -13,7 +13,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
 from extract import photo
-from recipe import canonical, grocery_items, parse, scale
+from recipe import canonical, grocery_items, parse, scale, group_recipe, sections_for
 
 ROOT = Path(__file__).resolve().parent
 
@@ -50,7 +50,13 @@ class Library(QObject):
 
     @Slot(result="QVariantList")
     def recipes(self):
-        return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM recipes ORDER BY rowid DESC")]
+        return [self.withSections(json.loads(row[0])) for row in self.db.execute("SELECT data FROM recipes ORDER BY rowid DESC")]
+
+    @staticmethod
+    def withSections(row):
+        if not row.get("components"):
+            row.update(group_recipe(sections_for(row)))
+        return row
 
     @Slot(int, result="QVariantList")
     def week(self, offset):
@@ -103,7 +109,7 @@ class Library(QObject):
                     continue
                 row = json.loads(found[0])
                 target = entry["count"]
-                lines = self.portions(row["ingredients"], target, row["servings"] or 1)
+                lines = self.portions(self.withSections(row)["ingredients"], target, row["servings"] or 1)
                 if lines:
                     unit = "servings" if row["servings"] else "× batch"
                     self.putItems(entry.get("id") or uid, f"{row['title']} · {target} {unit}", lines)
@@ -204,7 +210,6 @@ class Library(QObject):
             result = json.loads((folder / "result.json").read_text(encoding="utf8"))
             if result.get("cover"):
                 result["cover"] = Path(result["cover"]).as_uri()
-            result["frames"] = [Path(p).as_uri() for p in result.get("frames", [])]
             self.reviewed.emit(result)
         except (OSError, ValueError):
             self.problem.emit("The analysis stopped. Retry or paste the recipe text.")
@@ -233,6 +238,9 @@ class Library(QObject):
         record["id"] = uid
         record.pop("frames", None)
         record.pop("warning", None)
+        if "components" in record:
+            parts = record.pop("components")
+            record.update(group_recipe(parts))
         if record.get("source"):
             record["source"] = self.normalize(record["source"])
             if not record["source"]:
@@ -240,6 +248,9 @@ class Library(QObject):
         previous = self.db.execute("SELECT data FROM recipes WHERE id=?", (uid,)).fetchone()
         staged = Path(tempfile.mkdtemp(dir=self.media))
         try:
+            if previous:
+                # Preserve existing user photos even though attachment controls have retired.
+                record["pictures"] = json.loads(previous[0]).get("pictures", [])
             refs = [record.get("cover", ""), *record.get("pictures", [])]
             saved = {}
             for url in filter(None, refs):

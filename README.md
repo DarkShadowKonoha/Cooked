@@ -14,10 +14,32 @@ The plan, grocery list and purchases are stored locally alongside the recipes. I
 
 1. Choose **Import video** and paste a public YouTube video, Short, Instagram Reel or post link. The default import reads the description, available captions and cover photo.
 2. For a clip with ingredient overlays or missing captions, enable local analysis. Cooked samples up to 36 frames, reads on-screen text and transcribes audio when captions are unavailable. A local video works too. The analysis limit is 20 minutes and 250 MB.
-3. Compare the draft with **Source text**. Edit the dish name, creator, yield, time, ingredients, steps and notes. Put each ingredient and each step on its own line. Click the dish photo or an ingredient to choose a video still or local photo.
+3. Compare the draft with **Source text**. Edit the dish name, creator, yield, time, ingredients, steps and notes. Put each ingredient and each step on its own line. The video cover is added automatically when available.
 4. Save the recipe. Search by dish, ingredient, creator or notes, mark favorites, and check off ingredients while cooking.
 
 If Instagram withholds the media, keep the link in the review screen, paste the caption into **Source text** and select **Extract from text**. Use separate *Ingredients* and *Method* headings for best results. You can also choose **Local video** or write the recipe manually. Reopening an imported link takes you to the saved recipe.
+
+### Recipe parts
+
+Use **+ Add part** to give a dough, filling, topping or sauce its own ingredient list and method. Leave the name blank for a single-part recipe. For a step that combines the parts, add **Assembly** and fill in only the method.
+
+When importing text, use headings like the ones below. Cooked matches repeated part names and keeps the headings out of the shopping list.
+
+```text
+For the dough
+1 cup flour
+2 tbsp butter
+Method
+Rub the butter into the flour.
+
+For the filling
+1 cup chopped apples
+1 tsp cinnamon
+Method
+Toss the apples with cinnamon.
+```
+
+Scaling changes the amounts in every part. Cooking mode shows the part name above its steps. Older recipes open with their original details and any recognized section labels.
 
 ### Portions
 
@@ -45,8 +67,8 @@ Run `.\build.ps1` from PowerShell in the project directory. The script syncs the
 
 * Recipes, edits, source excerpts and photos live in `%LOCALAPPDATA%\Cooked`. Close the app and copy that entire folder to back up the library.
 * Online imports contact the video platform and media hosts. Speech recognition and optical character recognition run locally. The first transcription may download the multilingual Whisper tiny model (about 75 MB). Its cache lives in `.models` beside the source or executable. Keep the application in a writable directory.
-* Recipe parsing uses English headings, quantities and cooking verbs. Narration without a written recipe, mixed languages and fast-changing overlays can leave gaps. Review quantities, yields and steps before saving. The photo picker lets you match frames to ingredients manually.
-* This version supports a local library. Optional cloud analysis and an automated ingredient photo catalog are planned.
+* Recipe parsing uses English headings, quantities and cooking verbs. Narration without a written recipe, mixed languages and fast-changing overlays can leave gaps. Review quantities, yields and steps before saving.
+* This version supports a local library. Optional cloud analysis is planned.
 
 ## Verify the build
 
@@ -58,11 +80,11 @@ Run `.\build.ps1` from PowerShell in the project directory. The script syncs the
 
 The offline tests exercise the Qt interface with temporary libraries, including review, saving, reopening, pictures, portion scaling, duplicate links and restricted imports. The live probes contact public links and discard temporary media. The deep probe also samples the Short and Reel. Results depend on platform availability and the creator's current description.
 
-| Initial live sample | Ingredients | Steps | Yield | Stills from deep analysis |
+| Live sample | Ingredients | Steps | Yield | Automatic preview from deep analysis |
 | --- | ---: | ---: | --- | ---: |
 | YouTube pancake video | 8 | 7 | 3–4 people, flagged for review | — |
-| YouTube banana pancake Short | 13 | 4 | 2 | 5 |
-| Instagram ginger glazed chicken Reel | 9 | 5 | 2 | 36 |
+| YouTube banana pancake Short | 13 | 4 | 2 | 1 |
+| Instagram ginger glazed chicken Reel | 9 | 5 | 2 | 1 |
 | Two additional Instagram Reels | — | — | Public media unavailable, link retained for manual entry | — |
 
 The sample measures extraction on these five links. See [probe.py](probe.py) for the source URLs and assertions.
@@ -72,7 +94,7 @@ The sample measures extraction on these five links. See [probe.py](probe.py) for
 | File | Responsibility |
 | --- | --- |
 | [Main.qml](Main.qml) | Library, import dialog, review editor and cooking view |
-| [main.py](main.py) | Qt application, background process management, SQLite and saved photos |
+| [main.py](main.py) | Qt application, background process management, SQLite and automatic covers |
 | [extract.py](extract.py) | Platform metadata, captions, stills, speech and OCR |
 | [recipe.py](recipe.py) | Link normalization, text parsing and fraction arithmetic |
 | [test_cooked.py](test_cooked.py) | Offline unit and desktop tests |

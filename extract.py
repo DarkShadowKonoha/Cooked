@@ -103,7 +103,7 @@ def analyze(path, folder, transcribe):
         evidence.extend(stamp(s.start) + " " + s.text.strip() for s in segments)
         del model
     if video and duration:
-        progress("Reading on-screen text and selecting stills…")
+        progress("Reading on-screen text…")
         ocr = RapidOCR(intra_op_num_threads=3, inter_op_num_threads=1)
         seen = set()
         with av.open(str(path), options={"protocol_whitelist": "file"}) as media:
@@ -117,9 +117,10 @@ def analyze(path, folder, transcribe):
                     continue
                 image = frame.to_image()
                 image.thumbnail((800, 800))
-                dest = folder / f"frame{i}.jpg"
-                image.save(dest, quality=86)
-                frames.append(str(dest))
+                if not frames:
+                    dest = folder / "preview.jpg"
+                    image.save(dest, quality=86)
+                    frames.append(str(dest))
                 results, _ = ocr(np.array(image)[:, :, ::-1].copy())
                 for _, line, score in results or []:
                     key = line.casefold().strip()
@@ -194,11 +195,22 @@ def acquire(link, folder, deep=False, local=""):
     if transcript:
         plain = re.sub(r"(?m)^\[\d+:\d+\]\s*", "", transcript)
         spoken = parse(plain)
-        for key in draft:
-            draft[key] = draft[key] or spoken[key]
+        if not draft["ingredients"] and not draft["steps"]:
+            draft = spoken
+        else:
+            draft["servings"] = draft["servings"] or spoken["servings"]
         if not draft["steps"]:
             sentences = re.split(r"(?<=[.!?])\s+", " ".join(plain.split()))
-            draft["steps"] = "\n".join(s for s in sentences if ACTION.match(s))
+            draft["steps"] = spoken["steps"] or "\n".join(s for s in sentences if ACTION.match(s))
+        if not draft["ingredients"]:
+            draft["ingredients"] = spoken["ingredients"]
+        if draft.get("components"):
+            # Attach unassigned subtitle content once; never assume it belongs to the last component.
+            for field in ("ingredients", "steps"):
+                if draft[field] and not any(part[field] for part in draft["components"]):
+                    draft["components"].append(dict(name="General method" if field == "steps" else "Other ingredients",
+                                                    ingredients=draft[field] if field=="ingredients" else "",
+                                                    steps=draft[field] if field=="steps" else ""))
     evidence = (description + "\n\n" + transcript).strip()
     if not draft["servings"] and (yield_match := YIELD_RANGE.search(evidence)):
         warning += f" The source says “{yield_match[0]}”. Choose a base yield before scaling by serving."

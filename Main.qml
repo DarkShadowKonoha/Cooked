@@ -28,18 +28,15 @@ ApplicationWindow {
     readonly property var meals: weekDays.reduce((all, day) => all.concat(day.meals), [])
     readonly property int remaining: cart.items.filter(item => !item.done).length
     readonly property bool navigating: ["library","plan","shopping"].includes(page)
-    readonly property var scaled: dish.ingredients ? library.portions(dish.ingredients, servings.value, dish.servings || 1) : []
+    readonly property var scaled: library && dish.ingredients ? library.portions(dish.ingredients, servings.value, dish.servings || 1) : []
     property var ready: []
     property var rows: []
     property var dish: ({})
-    property var frames: []
-    property var pictures: []
     property string cover: ""
     property string preview: ""
     property string status: ""
     property string warning: ""
     property bool busy: false
-    property int picking: -1
     property string checkedSource: ""
     readonly property int pad: width > 980 ? 56 : 28
     readonly property var filtered: rows.filter(r =>
@@ -128,7 +125,7 @@ ApplicationWindow {
         color: "#e8e6d7"
         radius: 10
         clip: true
-        Text { anchors.centerIn: parent; text: "+"; visible: !pic.path; color: muted; font.pixelSize: 23 }
+        Text { anchors.centerIn: parent; text: "Cooked"; font.family: "Georgia"; visible: !pic.path && parent.width>120; color: muted; font.pixelSize: 22 }
         Image {
             anchors.fill: parent
             source: pic.path
@@ -147,7 +144,6 @@ ApplicationWindow {
     function browse(destination = "library") {
         page = destination
         library.cleanup()
-        frames = []
         dish = {}
     }
     function openDish(row) {
@@ -164,13 +160,10 @@ ApplicationWindow {
         author.text = row.creator || ""
         portion.value = row.servings || 0
         timing.text = row.time || ""
-        ingredients.text = row.ingredients || ""
-        method.text = row.steps || ""
+        loadParts(row)
         notes.text = row.notes || ""
         original.text = row.evidence || ""
         cover = row.cover || ""
-        frames = row.frames || []
-        pictures = row.pictures || []
         warning = row.warning || ""
         page = "review"
         editScroll.contentItem.contentY = 0
@@ -196,18 +189,46 @@ ApplicationWindow {
         toast.open()
         timer.restart()
     }
-    function choose(index) {
-        picking = index
-        gallery.open()
+    function loadParts(row) {
+        let groups = row.components && row.components.length ? row.components : [row]
+        mainPart.text = groups[0].name || ""
+        ingredients.text = groups[0].ingredients || ""
+        method.text = groups[0].steps || ""
+        otherParts.model = groups.length - 1
+        for (let i=1; i<groups.length; ++i)
+            otherParts.itemAt(i-1).populate(groups[i])
     }
-    function setPicture(uri) {
-        if (picking < 0) cover = uri
-        else {
-            let copy = pictures.slice()
-            copy[picking] = uri
-            pictures = copy
+    function readParts() {
+        let groups = [{name:mainPart.text.trim(), ingredients:ingredients.text, steps:method.text}]
+        for (let i=0; i<otherParts.count; ++i)
+            groups.push(otherParts.itemAt(i).contents())
+        return groups
+    }
+    function appendPart() {
+        loadParts({components:readParts().concat([{}])})
+        let next = otherParts.itemAt(otherParts.count-1)
+        next.beginEdit()
+    }
+    function dropPart(i) {
+        let groups = readParts()
+        groups.splice(i,1)
+        loadParts({components:groups})
+    }
+    function groupedRows(key) {
+        let result = []
+        for (let part of (dish.components || [dish])) {
+            let entries = lines(part[key])
+            for (let i=0; i<entries.length; ++i) {
+                result.push({name:part.name || "", first:i===0})
+            }
         }
-        gallery.close()
+        return result
+    }
+    readonly property var ingredientRows: groupedRows("ingredients")
+    readonly property var instructionRows: groupedRows("steps")
+    function sectionLabel(rows,index) {
+        let row = rows[index]
+        return row && row.first ? row.name : ""
     }
     Component.onCompleted: { rows = library.recipes(); refreshKitchen() }
     Connections {
@@ -294,13 +315,11 @@ ApplicationWindow {
                 text: "Save recipe"
                 onClicked: {
                     if (!nameField.text.trim()) { notify("Give your dish a name first."); nameField.forceActiveFocus(); return }
-                    let values = lines(ingredients.text)
-                    let urls = values.map((s,i) => pictures[i] || "")
                     let saved = library.save({
                         id: dish.id || "", favorite: dish.favorite || 0, title: nameField.text.trim(),
                         creator: author.text, source: source.text.trim(), servings: portion.value,
-                        time: timing.text.trim(), ingredients: values.join("\n"), steps: lines(method.text).join("\n"),
-                        evidence: original.text, notes: notes.text, cover: cover, pictures: urls
+                        time: timing.text.trim(), components: readParts(),
+                        evidence: original.text, notes: notes.text, cover: cover
                     })
                     if (saved.id) openDish(saved)
                 }
@@ -413,16 +432,7 @@ ApplicationWindow {
                 spacing: 12
                 Heading { text: "Review recipe" }
                 Hint { Layout.fillWidth: true; visible: !!warning; color: rust; text: warning }
-                RowLayout {
-                    Picture {
-                        path: cover; Layout.preferredWidth: 108; Layout.preferredHeight: 90
-                        MouseArea { anchors.fill: parent; onClicked: choose(-1) }
-                    }
-                    ColumnLayout {
-                        Field { id: nameField; placeholderText: "Dish name" }
-                        Action { text: "Choose dish photo"; onClicked: choose(-1) }
-                    }
-                }
+                Field { id: nameField; placeholderText: "Dish name" }
                 Field { id: source; placeholderText: "Original video link (optional)" }
                 Field { id: author; placeholderText: "Creator" }
                 RowLayout {
@@ -431,35 +441,59 @@ ApplicationWindow {
                     Field { id: timing; placeholderText: "Time, e.g. 25 min" }
                 }
                 Hint { text: "Use 0 for an unknown yield. You can scale by batch." }
-                Heading { text: "Ingredients"; font.pixelSize: 24 }
-                Hint { Layout.fillWidth: true; text: "Select an ingredient below the list to choose its photo." }
-                Area {
-                    id: ingredients
-                    placeholderText: "One per line, e.g. 1½ cups flour"
-                    onTextChanged: {
-                        let old = lines(previous)
-                        let next = lines(text)
-                        if (old.length !== next.length)
-                            pictures = next.map(s => pictures[old.indexOf(s)] || "")
-                        previous = text
-                    }
-                    property string previous: ""
-                }
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 6
-                    Repeater {
-                        model: lines(ingredients.text)
-                        delegate: Action {
-                            required property int index
-                            required property string modelData
-                            text: (pictures[index] ? "✓  " : "+  ") + modelData.slice(0,21)
-                            onClicked: choose(index)
-                        }
-                    }
-                }
-                Heading { text: "Method"; font.pixelSize: 24 }
+                Heading { text: "Recipe parts"; font.pixelSize: 24 }
+                Hint { Layout.fillWidth: true; text: "For a filling, sauce or topping, add a part with its own ingredients and steps." }
+                Field { id: mainPart; placeholderText: "Part name (optional), e.g. Dough" }
+                Hint { text: "Ingredients"; color: ink; font.bold: true }
+                Area { id: ingredients; placeholderText: "One ingredient per line, including the quantity" }
+                Hint { text: "Method"; color: ink; font.bold: true }
                 Area { id: method; placeholderText: "One step per line" }
+                Repeater {
+                    id: otherParts
+                    model: 0
+                    ColumnLayout {
+                        required property int index
+                        Layout.fillWidth: true
+                        spacing: 10
+                        function populate(part) {
+                            partTitle.text = part.name || ""
+                            partItems.text = part.ingredients || ""
+                            partSteps.text = part.steps || ""
+                        }
+                        function contents() {
+                            return {name:partTitle.text.trim(), ingredients:partItems.text, steps:partSteps.text}
+                        }
+                        function beginEdit() {
+                            partTitle.forceActiveFocus()
+                            jumpToPart.restart()
+                        }
+                        Timer {
+                            id: jumpToPart
+                            interval: 60
+                            onTriggered: {
+                                let flick = editScroll.contentItem
+                                let y = partTitle.mapToItem(flick,0,0).y + flick.contentY
+                                flick.contentY = Math.max(0, Math.min(y-48, flick.contentHeight-editScroll.availableHeight))
+                            }
+                        }
+                        Rectangle { Layout.fillWidth: true; Layout.topMargin: 12; height: 1; color: line }
+                        RowLayout {
+                            Field { id: partTitle; placeholderText: "Part name, e.g. Filling" }
+                            Action {
+                                text: "Remove"; accent: true
+                                onClicked: {
+                                    if (!partTitle.text && !partItems.text && !partSteps.text) dropPart(index+1)
+                                    else { removePart.partIndex = index+1; removePart.open() }
+                                }
+                            }
+                        }
+                        Hint { text: "Ingredients"; color: ink; font.bold: true }
+                        Area { id: partItems; placeholderText: "One ingredient per line" }
+                        Hint { text: "Method"; color: ink; font.bold: true }
+                        Area { id: partSteps; placeholderText: "One step per line" }
+                    }
+                }
+                Action { text: "+  Add part"; onClicked: appendPart() }
                 Heading { text: "Notes"; font.pixelSize: 24 }
                 Area { id: notes; placeholderText: "Equipment, substitutions or reminders" }
                 Action { visible: !!dish.id; text: "Delete recipe"; accent: true; onClicked: confirmDelete.open() }
@@ -478,8 +512,14 @@ ApplicationWindow {
                     onClicked: {
                         let result = library.parseText(original.text)
                         if (!result.ingredients && !result.steps) { notify("Add Ingredients and Instructions headings to the text."); return }
-                        if (result.ingredients) ingredients.text = result.ingredients
-                        if (result.steps) method.text = result.steps
+                        if (result.components) loadParts(result)
+                        else if (otherParts.count) {
+                            notify("No section headings detected. Add headings before replacing your recipe parts.")
+                            return
+                        } else {
+                            if (result.ingredients) ingredients.text = result.ingredients
+                            if (result.steps) method.text = result.steps
+                        }
                         if (result.servings) portion.value = result.servings
                         warning = ""
                     }
@@ -536,84 +576,98 @@ ApplicationWindow {
             Rectangle { Layout.fillWidth: true; Layout.margins: 22; height: 1; color: line }
             RowLayout {
                 Layout.leftMargin: pad; Layout.rightMargin: pad
-                Layout.bottomMargin: 40
-                spacing: 35
+                Hint { text: dish.servings ? "Serves" : "Batch ×" }
+                SpinBox {
+                    id: servings
+                    from: 1; to: 9999; editable: true
+                    value: dish.target || 1
+                    onValueModified: library.preference(dish.id,"target",value)
+                }
+                Action {
+                    text: "Reset"
+                    onClicked: { servings.value = dish.servings || 1; library.preference(dish.id,"target",servings.value) }
+                }
+                Item { Layout.fillWidth: true }
+                Hint { text: ready.length + " of " + scaled.length + " ready"; visible: scaled.length>0 }
+            }
+            Repeater {
+                model: dish.components || [dish]
                 ColumnLayout {
-                    Layout.preferredWidth: 350
+                    id: sectionCard
+                    required property var modelData
+                    required property int index
+                    readonly property int itemStart: (dish.components || []).slice(0,index).reduce((acc,g)=>acc+lines(g.ingredients).length,0)
                     Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignTop
-                    spacing: 13
-                    Heading { text: "Ingredients"; font.pixelSize: 28 }
-                    RowLayout {
-                        Hint { text: dish.servings ? "Serves" : "Batch ×" }
-                        SpinBox {
-                            id: servings
-                            from: 1; to: 9999; editable: true
-                            value: dish.target || 1
-                            onValueModified: library.preference(dish.id,"target",value)
-                        }
-                        Action {
-                            text: "Reset"
-                            onClicked: { servings.value = dish.servings || 1; library.preference(dish.id,"target",servings.value) }
+                    Layout.leftMargin: pad; Layout.rightMargin: pad
+                    Layout.topMargin: 18; Layout.bottomMargin: 14
+                    spacing: 16
+                    Rectangle {
+                        Layout.fillWidth: true; implicitHeight: sectionTitle.implicitHeight+22
+                        visible: !!sectionCard.modelData.name
+                        radius: 12; color: "#eeeada"
+                        Heading {
+                            id: sectionTitle
+                            x: 16; width: parent.width-32; anchors.verticalCenter: parent.verticalCenter
+                            text: sectionCard.modelData.name || ""; font.pixelSize: 26
                         }
                     }
-                    Repeater {
-                        model: scaled
-                        RowLayout {
-                            required property string modelData
-                            required property int index
-                            Layout.fillWidth: true
-                            Picture {
-                                path: (dish.pictures || [])[index] || ""
-                                visible: !!path
-                                Layout.preferredWidth: 54; Layout.preferredHeight: 54
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { preview = dish.pictures[index]; viewer.open() } }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 35
+                        ColumnLayout {
+                            Layout.preferredWidth: 350; Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
+                            visible: !!sectionCard.modelData.ingredients
+                            spacing: 12
+                            Heading { text: "Ingredients"; font.pixelSize: 25 }
+                            Repeater {
+                                model: lines(sectionCard.modelData.ingredients).length
+                                ListCheck {
+                                    id: ingredient
+                                    required property int index
+                                    readonly property int flatIndex: sectionCard.itemStart + index
+                                    checked: ready.includes(flatIndex)
+                                    onToggled: toggleReady(flatIndex)
+                                    Layout.fillWidth: true
+                                    contentItem: Text {
+                                        leftPadding: ingredient.indicator.width + 9
+                                        text: scaled[ingredient.flatIndex] || ""; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                                        color: ingredient.checked ? muted : ink; font.pixelSize: 16
+                                        font.strikeout: ingredient.checked
+                                    }
+                                }
                             }
-                            ListCheck {
-                                id: ingredient
-                                checked: ready.includes(index)
-                                onToggled: toggleReady(index)
-                                Layout.fillWidth: true
-                                contentItem: Text {
-                                    leftPadding: ingredient.indicator.width + 9
-                                    text: modelData; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                                    color: ingredient.checked ? muted : ink
-                                    font.pixelSize: 16
-                                    font.strikeout: ingredient.checked
+                        }
+                        ColumnLayout {
+                            Layout.preferredWidth: 510; Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
+                            visible: !!sectionCard.modelData.steps
+                            spacing: 16
+                            Heading { text: "Method"; font.pixelSize: 25 }
+                            Repeater {
+                                model: lines(sectionCard.modelData.steps)
+                                RowLayout {
+                                    required property string modelData
+                                    required property int index
+                                    spacing: 14
+                                    Layout.fillWidth: true
+                                    Rectangle {
+                                        width: 30; height: 30; radius: 15; color: "#e9ebdb"
+                                        Layout.alignment: Qt.AlignTop
+                                        Text { anchors.centerIn: parent; color: ink; font.bold: true; text: index+1 }
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: modelData; textFormat: Text.PlainText; wrapMode: Text.Wrap
+                                        color: ink; lineHeight: 1.25; font.pixelSize: 17
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                ColumnLayout {
-                    Layout.preferredWidth: 510
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignTop
-                    spacing: 18
-                    Heading { text: "Method"; font.pixelSize: 28 }
-                    Repeater {
-                        model: lines(dish.steps)
-                        RowLayout {
-                            required property string modelData
-                            required property int index
-                            spacing: 15
-                            Layout.fillWidth: true
-                            Rectangle {
-                                width: 31; height: 31; radius: 16; color: "#e9ebdb"
-                                Layout.alignment: Qt.AlignTop
-                                Text { anchors.centerIn: parent; color: ink; font.bold: true; text: index+1 }
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: modelData; textFormat: Text.PlainText; wrapMode: Text.Wrap
-                                color: ink; lineHeight: 1.25; font.pixelSize: 17
-                            }
-                        }
-                    }
-                    Heading { visible: !!dish.notes; text: "Notes"; font.pixelSize: 24 }
-                    Hint { text: dish.notes || ""; textFormat: Text.PlainText; Layout.fillWidth: true }
-                }
             }
+            Heading { Layout.leftMargin: pad; visible: !!dish.notes; text: "Notes"; font.pixelSize: 24 }
+            Hint { Layout.leftMargin: pad; Layout.rightMargin: pad; text: dish.notes || ""; textFormat: Text.PlainText; Layout.fillWidth: true }
+            Item { Layout.preferredHeight: 35 }
         }
     }
 
@@ -1016,11 +1070,18 @@ ApplicationWindow {
                             clip: true; spacing: 7
                             model: scaled
                             ScrollBar.vertical: ScrollBar {}
-                            delegate: ListCheck {
+                            delegate: Column {
                                 required property int index
                                 required property string modelData
-                                id: part
                                 width: mise.width-9
+                                Hint {
+                                    width: parent.width; color: rust; font.bold: true
+                                    visible: !!text
+                                    text: sectionLabel(ingredientRows,index)
+                                }
+                                ListCheck {
+                                id: part
+                                width: parent.width
                                 checked: ready.includes(index)
                                 onToggled: toggleReady(index)
                                 contentItem: Hint {
@@ -1028,6 +1089,7 @@ ApplicationWindow {
                                     leftPadding: part.indicator.width + 9
                                     color: part.checked ? muted : ink
                                     font.strikeout: part.checked
+                                }
                                 }
                             }
                         }
@@ -1039,6 +1101,11 @@ ApplicationWindow {
                     ColumnLayout {
                         anchors.fill: parent; anchors.margins: app.width > 900 ? 30 : 15
                         spacing: 18
+                        Heading {
+                            Layout.fillWidth: true
+                            text: instructionRows[stepIndex] ? instructionRows[stepIndex].name : ""
+                            font.pixelSize: 22; visible: !!text
+                        }
                         Hint { text: "STEP   " + (stepIndex+1) + "   OF   " + directions.length; color: rust; font.bold: true; font.letterSpacing: 1.5 }
                         Row {
                             id: stepTrack
@@ -1133,35 +1200,12 @@ ApplicationWindow {
         nameFilters: ["Video files (*.mp4 *.mov *.mkv *.webm *.avi)"]
         onAccepted: importLink(selectedFile.toString())
     }
-    FileDialog {
-        id: imageFile
-        nameFilters: ["Photos (*.jpg *.jpeg *.webp *.png)"]
-        onAccepted: setPicture(selectedFile.toString())
-    }
     Sheet {
-        id: gallery
-        ColumnLayout {
-            width: parent.width
-            spacing: 15
-            Heading { text: picking < 0 ? "Dish photo" : "Ingredient photo" }
-            GridView {
-                id: galleryGrid
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(320, contentHeight)
-                clip: true
-                cellWidth: width/3; cellHeight: 110
-                model: (cover ? [cover] : []).concat(frames)
-                delegate: Picture {
-                    required property string modelData
-                    path: modelData; width: galleryGrid.cellWidth-7; height: 103
-                    MouseArea { anchors.fill: parent; onClicked: setPicture(modelData) }
-                }
-            }
-            RowLayout {
-                Action { text: "Choose file…"; primary: true; onClicked: imageFile.open() }
-                Action { text: "Clear photo"; onClicked: setPicture("") }
-            }
-        }
+        id: removePart
+        property int partIndex: -1
+        title: "Remove this part, its ingredients and steps?"
+        standardButtons: Dialog.Yes | Dialog.No
+        onAccepted: dropPart(partIndex)
     }
     Sheet {
         id: discard

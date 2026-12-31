@@ -47,6 +47,21 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(data["ingredients"].splitlines(), ["2 thighs", "Seasoning: paprika and salt", "1 onion"])
         self.assertEqual(data["steps"].splitlines(), ["In a bowl, toss the chicken.", "Cook it."])
 
+    def test_standalone_filling_label_and_shared_method(self):
+        data = parse("Ingredients:\n30 g unsweetened Dutch process cocoa powder\nFor the filling\n1/2 cup hazelnut spread\nMethod:\n1. Roll the dough.\n2. Bake.")
+        self.assertEqual(data["ingredients"].splitlines(),
+                         ["30 g unsweetened Dutch process cocoa powder", "1/2 cup hazelnut spread"])
+        self.assertEqual([g["name"] for g in data["components"]], ["","Filling","General method"])
+        self.assertEqual(data["components"][2]["steps"], "Roll the dough.\nBake.")
+
+    def test_component_heading_variants(self):
+        data = parse("Ingredients (Dough)\n120g flour\nFilling ingredients:\n3 tbsp jam\n"
+                     "Method for the dough:\nKnead.\nFilling method:\nStir well.")
+        self.assertEqual([g["name"] for g in data["components"]], ["Dough", "Filling"])
+        self.assertEqual(data["components"][0]["steps"], "Knead.")
+        self.assertEqual(data["components"][1]["steps"], "Stir well.")
+        self.assertEqual(data["ingredients"], "120g flour\n3 tbsp jam")
+
     def test_normalize(self):
         self.assertEqual(canonical("Try this for dinner! https://instagram.com/share/Example99/?igsh=abc\nEnjoy"),
                          "https://www.instagram.com/share/Example99")
@@ -149,6 +164,45 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.js("secondsLeft"), 0)
         self.assertEqual(self.js("cart.items[0].text"), "2 cup stock")
 
+    def test_component_roundtrip(self):
+        caption = ("For the dough\n245 g all-purpose flour\n30 g unsweetened Dutch process cocoa powder\n"
+                   "For the filling\n1/2 cup Nutella\nInstructions\nFor the dough:\nMix and chill.\n"
+                   "For the filling:\nFreeze for 15 minutes.\nAssembly:\nWrap and bake.")
+        self.js('review({title:"Filled cookies"})')
+        self.js("loadParts(library.parseText("+repr(caption)+")); portion.value=2")
+        self.assertEqual(self.js("otherParts.count"), 2)
+        self.js("saveAction.clicked()")
+        self.assertEqual(self.js("page"), "recipe")
+        self.assertEqual(self.js("ingredientRows.length"), 3)
+        self.assertEqual(self.js("scaled[1]"), "30 g unsweetened Dutch process cocoa powder")
+        self.assertEqual(self.js("instructionRows[1].name"), "Filling")
+        self.assertEqual(self.js("instructionRows[2].name"), "Assembly")
+        self.js("servings.value=4; toggleReady(1); beginCooking(); moveStep(1)")
+        self.assertEqual(self.js("scaled[2]"), "1 cup Nutella")
+        self.assertEqual(self.js("directions[stepIndex]"), "Freeze for 15 minutes.")
+        self.js("cooking.leave(); addDish()")
+        self.assertEqual([i["text"] for i in self.library.shopping()["items"]],
+                         ["490 g all-purpose flour","60 g unsweetened Dutch process cocoa powder","1 cup Nutella"])
+        self.js("openDish(rows[0]); review(dish); appendPart()")
+        self.js('otherParts.itemAt(2).populate({name:"Glaze",ingredients:"30 g sugar",steps:"Whisk."})')
+        self.js("dropPart(1); saveAction.clicked()")
+        other = Library(self.root)
+        self.addCleanup(other.db.close)
+        row = other.recipes()[0]
+        self.assertEqual([part["name"] for part in row["components"]], ["Dough", "Assembly", "Glaze"])
+        self.assertEqual(row["steps"], "Mix and chill.\nWrap and bake.\nWhisk.")
+
+    def test_simple_and_legacy(self):
+        self.library.update(dict(id="legacy",title="Cookies",servings=1,ingredients="245 g flour\nFor the filling\n1 cup jam",steps="Bake."))
+        row = self.library.recipes()[0]
+        self.assertEqual(row["components"][1]["name"], "Filling")
+        self.assertEqual(row["ingredients"], "245 g flour\n1 cup jam")
+        self.js("review(library.recipes()[0]); saveAction.clicked()")
+        self.assertEqual(self.js("scaled.length"),2)
+        self.js('review({title:"Soup"}); ingredients.text="2 cups stock"; method.text="Simmer."; saveAction.clicked()')
+        self.assertEqual(self.js("ingredientRows.length"),1)
+        self.assertEqual(self.js("scaled[0]"),"2 cups stock")
+
     def test_desktop(self):
         self.js('importer.open()')
         self.js('importer.close(); review({title:"Soup", evidence:"Serves 2\\nIngredients\\n1 cup stock\\nMethod\\nBoil."})')
@@ -164,8 +218,7 @@ class DesktopTests(unittest.TestCase):
         self.js("openDish(rows[0])")
         self.assertEqual(self.js("servings.value"), 4)
         self.js("review(dish)")
-        self.js("choose(0)")
-        self.js("gallery.close(); browse()")
+        self.js("browse()")
 
     def test_photos_and_restart(self):
         picture = self.root / "source.png"
@@ -182,8 +235,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(copied.exists())
         self.js("openDish(rows[0])")
         self.js("review(dish)")
-        self.js("choose(0)")
-        self.js("gallery.close(); openDish(dish)")
+        self.js("openDish(dish)")
         other = Library(self.root)
         self.assertEqual(other.recipes()[0]["target"], 4)
         other.remove(item["id"])
