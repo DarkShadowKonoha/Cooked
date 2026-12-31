@@ -94,6 +94,9 @@ class DesktopTests(unittest.TestCase):
         cls.app = QGuiApplication.instance() or QGuiApplication([])
 
     def setUp(self):
+        env = patch("main.local_key",return_value=None)
+        self.mock_env = env.start()
+        self.addCleanup(env.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -227,6 +230,20 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(self.js("ingredients.text"), "2 cups milk")
             self.assertEqual(self.js("method.text"), "Combine.")
             self.assertFalse(self.library.recipes())
+
+    def test_local_file_key_needs_confirmation(self):
+        self.mock_env.return_value = b"local-only"
+        with patch.object(self.library, "improve", return_value="") as send:
+            self.js('review({title:"Soup", ingredients:"Milk"}); improveButton.clicked()')
+            self.assertEqual(self.js("improveSheet.keyStatus"),"file")
+            self.assertEqual(self.js("improveSheet.phase"),"confirm")
+            send.assert_not_called()
+            self.js("improveSheet.send()")
+            send.assert_called_once()
+            self.library.suggestionsReady.emit({"items":[],"filtered":2})
+            self.assertTrue(self.js("improveSheet.filteredAll"))
+            self.assertEqual(self.js("ingredients.text"),"Milk")
+            self.js("improveSheet.close()")
 
     def test_local_key_controls(self):
         with patch("main.WindowsVault") as vault, patch.object(self.library,"improve") as send:

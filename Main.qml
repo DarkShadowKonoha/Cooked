@@ -1188,6 +1188,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape
         property string phase: "confirm"
         property string keyStatus: ""
+        property bool filteredAll: false
         property string feedback: ""
         property var parts: []
         property var proposals: []
@@ -1201,7 +1202,9 @@ ApplicationWindow {
             proposals = []
             chosen = []
             keyStatus = library.keyState()
-            phase = keyStatus === "saved" ? "confirm" : "key"
+            phase = keyStatus === "saved" || keyStatus === "file" ? "confirm" : "key"
+            filteredAll = false
+            if (keyStatus === "unavailable") feedback = "Check the .env in %LOCALAPPDATA%\\Cooked and Windows Credential Manager."
             payload.text = library.reviewText(parts,original.text)
             open()
             if (phase === "key") tokenEntry.forceActiveFocus()
@@ -1215,7 +1218,7 @@ ApplicationWindow {
             phase = "confirm"
         }
         function send() {
-            if (phase !== "confirm" || keyStatus !== "saved") return
+            if (phase !== "confirm" || !["file","saved"].includes(keyStatus)) return
             feedback = library.improve(parts,payload.text)
             if (!feedback) phase = "sending"
         }
@@ -1227,6 +1230,7 @@ ApplicationWindow {
                 return
             }
             proposals = reply.items || []
+            filteredAll = !!reply.filtered
             chosen = []
             phase = "results"
         }
@@ -1275,7 +1279,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Heading { text: improveSheet.phase === "results" ? "Review suggestions" : "Improve draft"; Layout.fillWidth: true; font.pixelSize: 29 }
                 Action {
-                    visible: improveSheet.phase === "confirm"
+                    visible: improveSheet.phase === "confirm" && improveSheet.keyStatus === "saved"
                     text: "Manage key"
                     onClicked: { improveSheet.feedback = ""; improveSheet.phase = "key"; tokenEntry.forceActiveFocus() }
                 }
@@ -1337,7 +1341,10 @@ ApplicationWindow {
                 Layout.fillWidth: true; Layout.fillHeight: true
                 spacing: 12
                 Hint { Layout.fillWidth: true; text: "Google Gemini will receive the text below and a request to find missing ingredients, amounts and steps. You can remove links or private details before sending." }
-                Hint { Layout.fillWidth: true; font.bold: true; color: ink; text: "Review what you’ll send" }
+                Hint {
+                    Layout.fillWidth: true; font.bold: true; color: ink
+                    text: improveSheet.keyStatus === "file" ? "Review what you’ll send   •   Key from local .env" : "Review what you’ll send"
+                }
                 ScrollView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -1381,7 +1388,9 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: improveSheet.proposals.length
                         ? "Choose the changes to apply. Compare each suggestion with its source quote, especially amounts."
-                        : "No new suggestions could be verified against the submitted text. Check the source or try a clearer caption."
+                        : improveSheet.filteredAll
+                        ? "Gemini proposed changes, but none passed the source and recipe checks. Compare the draft with the caption before adding anything."
+                        : "Gemini found no additions in the supplied text. If a quantity or step appears only in the video, add that detail to the source text and try again."
                 }
                 ListView {
                     id: suggestions

@@ -1,5 +1,8 @@
 """Offline review and privacy checks. Never use the real Cooked credential or a live endpoint."""
 import json
+import os
+from pathlib import Path
+import tempfile
 import secrets
 import ssl
 import sys
@@ -8,7 +11,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import gemini
-from vault import WindowsVault, VaultError
+from vault import WindowsVault, VaultError, local_key
 
 
 def proposal(**changes):
@@ -18,6 +21,9 @@ def proposal(**changes):
 
 class ReviewTests(unittest.TestCase):
     def setUp(self):
+        config = patch("gemini.local_key", return_value=None)
+        self.local = config.start()
+        self.addCleanup(config.stop)
         self.parts = [dict(name="Dough", ingredients="Milk\nFlour", steps="Mix.")]
         self.text = gemini.preview(self.parts, "Whisk in 2 cups milk. Add 3 eggs.")
         self.key = secrets.token_urlsafe(32).encode()
@@ -34,10 +40,42 @@ class ReviewTests(unittest.TestCase):
         self.args = dict(text=self.text, parts=self.parts)
 
     def reply(self, rows):
-        data = json.dumps({"suggestions":[dict(r,part=r["part"]+1) if type(r.get("part")) is int else r for r in rows]})
+        data = json.dumps({"suggestions":[dict(r,part="P"+str(r["part"]+1)) if type(r.get("part")) is int else r for r in rows]})
         content = {"parts":[{"text":data}]}
         self.response.read.return_value = json.dumps(
             {"candidates":[dict(content=content, finishReason="STOP")]}).encode()
+
+    def test_env_override_and_section_identity(self):
+        self.local.return_value = self.key
+        rows = [proposal(),proposal(kind="ingredient",original="",text="3 eggs",quote="Add 3 eggs", after="Milk"),
+                proposal(kind="step",original="",text="Add 3 eggs.",quote="Add 3 eggs", after="Mix.")]
+        self.reply(rows)
+        self.assertEqual(gemini.improve(self.args)["items"],rows)
+        self.vault.read.assert_not_called()
+        config = json.loads(self.connection.request.call_args.kwargs["body"])["generationConfig"]
+        field = config["responseJsonSchema"]["properties"]["suggestions"]["items"]["properties"]["part"]
+        self.assertEqual(field["enum"], ["P1"])
+
+    def test_all_filtered_vs_empty(self):
+        self.reply([])
+        self.assertEqual(gemini.improve(self.args),dict(items=[]))
+        self.reply([proposal(part=7)])
+        self.assertEqual(gemini.improve(self.args),dict(items=[],filtered=1))
+
+    def test_local_env_file(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{"LOCALAPPDATA":temp}):
+            folder = Path(temp)/"Cooked"
+            folder.mkdir()
+            file = folder/".env"
+            self.assertIsNone(local_key())
+            file.write_bytes(b"GEMINI_API_KEY=\r\n")
+            self.assertIsNone(local_key())
+            file.write_bytes(b'\xef\xbb\xbfGEMINI_API_KEY="' + self.key + b'"\r\n')
+            self.assertTrue(local_key() == self.key)
+            file.write_bytes(b"GEMINI_API_KEY=" + self.key + b"\nGEMINI_API_KEY=" + self.key)
+            with self.assertRaises(VaultError) as err:
+                local_key()
+            self.assertNotIn(self.key, str(err.exception).encode())
 
     def test_header_and_destination(self):
         self.reply([proposal()])

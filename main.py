@@ -14,7 +14,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 
 from extract import photo
 from gemini import preview, request_body, ReviewError
-from vault import WindowsVault, VaultError
+from vault import WindowsVault, VaultError, local_key
 from recipe import canonical, grocery_items, parse, scale, group_recipe, sections_for
 
 ROOT = Path(__file__).resolve().parent
@@ -60,6 +60,8 @@ class Library(QObject):
     @Slot(result=str)
     def keyState(self):
         try:
+            if local_key():
+                return "file"
             return "saved" if WindowsVault().read(check_only=True) else "empty"
         except (OSError, VaultError):
             return "unavailable"
