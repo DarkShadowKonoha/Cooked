@@ -14,7 +14,13 @@ YIELD_RANGE = re.compile(r"\b(?:\d+\s*(?:to|[-–—])\s*\d+\s+(?:servings?|peop
 
 
 def canonical(link):
-    parts = urlsplit(link.strip())
+    link = link.strip()
+    urls = re.findall(r'https?://[^\s<>"“”]+', link, re.I)
+    if len(urls) > 1:
+        raise ValueError("Paste one recipe link at a time.")
+    if urls:
+        link = urls[0].rstrip(".,!;:)]}'")
+    parts = urlsplit(link)
     host = (parts.hostname or "").removeprefix("www.").removeprefix("m.")
     path = parts.path.strip("/").split("/")
     if parts.scheme == "https":
@@ -63,7 +69,50 @@ def scale(line, ratio):
         except (ValueError, ZeroDivisionError):
             return part
         return part[:len(part)-len(part.lstrip())] + "–".join(parts) + part.lstrip()[match.end():]
-    return "|".join(adjust(part) for part in line.split("|"))
+    return "".join(adjust(part) for part in re.split(r"([|+])", line))
+
+
+def grocery_items(sources):
+    """Combine only matching units and ingredient descriptions across recipes."""
+    groups = {}
+    for source in sources:
+        for raw in source["lines"]:
+            line = raw.strip()
+            if not line:
+                continue
+            match = AMOUNT.match(line)
+            tail = line[match.end():].strip() if match else ""
+            if source.get("manual") or not tail or match[2] or "|" in line or "+" in line:
+                match = None
+            if match:
+                try:
+                    quantity = amount(match[1])
+                except (ValueError, ZeroDivisionError):
+                    match = None
+            if match:
+                description = re.sub(r"^(cups|tablespoons|teaspoons|ounces|pounds|grams|liters)\b",
+                                     lambda m: m[0][:-1], tail.casefold())
+                key = ("quantity", description)
+            elif source.get("manual"):
+                key = ("manual", line.casefold())
+            else:
+                key = ("text", line.casefold())
+            if key not in groups:
+                groups[key] = dict(text=line, sources=[], total=0, extraIds=[])
+            item = groups[key]
+            if source.get("manual"):
+                item["extraIds"].append(source["id"])
+            if match:
+                item["total"] += quantity
+                item["text"] = pretty(item["total"]) + " " + tail
+            if source["title"] not in item["sources"]:
+                item["sources"].append(source["title"])
+    result = {}
+    for item in groups.values():
+        row = result.setdefault(item["text"], dict(text=item["text"], sources=[], extraIds=[]))
+        row["sources"].extend(item["sources"])
+        row["extraIds"].extend(item["extraIds"])
+    return list(result.values())
 
 
 def parse(text):

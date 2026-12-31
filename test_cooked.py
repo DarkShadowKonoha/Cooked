@@ -48,6 +48,10 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(data["steps"].splitlines(), ["In a bowl, toss the chicken.", "Cook it."])
 
     def test_normalize(self):
+        self.assertEqual(canonical("Try this for dinner! https://instagram.com/share/Example99/?igsh=abc\nEnjoy"),
+                         "https://www.instagram.com/share/Example99")
+        with self.assertRaises(ValueError):
+            canonical("https://youtu.be/abcdefghijk https://youtu.be/abcdefghijx")
         for url in ("https://youtu.be/abcdefghijk?t=4", "https://youtube.com/shorts/abcdefghijk?si=1"):
             self.assertEqual(canonical(url), "https://www.youtube.com/watch?v=abcdefghijk")
         self.assertEqual(canonical("https://instagram.com/reel/abcdef/?igsh=1"), "https://www.instagram.com/reel/abcdef/")
@@ -56,6 +60,7 @@ class RecipeTests(unittest.TestCase):
                 canonical(url)
 
     def test_portions(self):
+        self.assertEqual(scale("1 cup yogurt + ½ cup milk", Fraction(2)), "2 cup yogurt + 1 cup milk")
         for text, result in [("1½ cups | 190g flour", "2 1/4 cups | 285g flour"),
                              ("2–3 eggs", "3–4 1/2 eggs"), ("1 1/3 tbsp", "2 tbsp"),
                              ("salt to taste", "salt to taste"), ("0.5 g ginger", "3/4 g ginger")]:
@@ -92,6 +97,57 @@ class DesktopTests(unittest.TestCase):
             self.fail(expr.error().toString())
         self.app.processEvents()
         return value
+
+    def test_plan_to_shopping(self):
+        self.js('review({title:"Soup", servings:2, ingredients:"1/2 cup stock\\n1 onion", steps:"Mix.\\nSimmer for 20 minutes."}); saveAction.clicked()')
+        self.js("schedule(dish, weekDays[0], 4); schedule(dish, weekDays[2], 2); browse('plan')")
+        self.assertEqual(self.js("meals.length"), 2)
+        self.js("showWeek(1)")
+        self.assertEqual(self.js("meals.length"), 0)
+        self.js("showWeek(0); shopWeek()")
+        self.assertEqual(self.js("page"), "shopping")
+        self.assertEqual(self.js("remaining"), 2)
+        self.assertEqual(self.js("cart.items[0].text"), "1 1/2 cup stock")
+        self.js("library.tick(cart.items[0].text, true)")
+        self.assertEqual(self.js("remaining"), 1)
+        self.js("shopWeek()")
+        self.assertEqual(self.js("remaining"), 1)
+        other = Library(self.root)
+        self.addCleanup(other.db.close)
+        self.assertTrue(other.shopping()["items"][0]["done"])
+        self.assertEqual(other.week(0)[0]["meals"][0]["count"], 4)
+        self.js("library.dropSource(cart.sources[0].id)")
+        self.assertEqual(self.js("cart.items[0].text"), "1/2 cup stock")
+        self.assertEqual(self.js("remaining"), 2)
+        self.js("library.remove(rows[0].id)")
+        self.assertEqual(self.js("meals.length"), 0)
+        self.assertEqual(self.js("remaining"), 2)
+        self.library.dropSource("")
+        self.assertEqual(self.js("remaining"), 0)
+
+    def test_combining_ingredients(self):
+        self.library.putItems("first", "Cake", ["1/2 cup flour", "1 tsp salt", "1–2 eggs"])
+        self.library.putItems("second", "Bread", ["2 cups flour", "1 tbsp salt", "1 egg"])
+        self.library.extra("Paper towels")
+        self.assertEqual([i["text"] for i in self.library.shopping()["items"]],
+                         ["2 1/2 cups flour", "1 tsp salt", "1–2 eggs", "1 tbsp salt", "1 egg", "Paper towels"])
+        self.library.dropSource(self.library.shopping()["items"][-1]["extraIds"][0])
+        self.assertEqual(len(self.library.shopping()["items"]), 5)
+
+    def test_cooking(self):
+        self.js('review({title:"Soup", servings:2, ingredients:"1 cup stock", steps:"Mix.\\nSimmer for 20 minutes."}); saveAction.clicked()')
+        self.js("servings.value=4; toggleReady(0); beginCooking(); moveStep(1)")
+        self.assertEqual(self.js("scaled[0]"), "2 cup stock")
+        self.assertEqual(self.js("ready.length"), 1)
+        self.assertEqual(self.js("durationIn(directions[stepIndex])"), 1200)
+        self.assertEqual(self.js("durationIn('Rest for 1.5 hours')"), 5400)
+        self.assertEqual(self.js("durationIn('Roast at 220 degrees')"), 0)
+        self.js("startClock(45); moveStep(0)")
+        self.assertEqual(self.js("clockStep"), 2)
+        self.assertEqual(self.js("timeText(secondsLeft)"), "0:45")
+        self.js("cooking.leave(); addDish()")
+        self.assertEqual(self.js("secondsLeft"), 0)
+        self.assertEqual(self.js("cart.items[0].text"), "2 cup stock")
 
     def test_desktop(self):
         self.js('importer.open()')

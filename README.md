@@ -2,6 +2,14 @@
 
 Cooked is a Windows desktop recipe library. Paste a YouTube or Instagram link, review the ingredients and method against the original caption, and save a recipe you can scale while cooking.
 
+## Plan, shop and cook
+
+1. **Plan meals.** Choose **Meal plan** and add any number of recipes to a day. Set servings for each meal. You can also change portions in an open recipe and use **Plan meal**. Each entry remembers its own yield.
+2. **Shop this week.** Build a grocery list from the selected week, or select **+ Groceries** on one recipe. Cooked adds matching quantities and keeps different units separate. Check off items, add extras and use **Copy remaining** to take the list to another device. Re-adding the same meal updates its contribution. Remove it from the list separately if your plans change.
+3. **Start cooking.** Open a recipe and follow the steps with the arrow keys or the on-screen buttons. Check off ingredients as you prepare them. Start a suggested countdown or choose a number of minutes. The timer follows you between steps. Exiting cooking mode stops it.
+
+The plan, grocery list and purchases are stored locally alongside the recipes. Ingredient checks and timers last for the current cooking session.
+
 ## Import a recipe
 
 1. Choose **Import video** and paste a public YouTube video, Short, Instagram Reel or post link. The default import reads the description, available captions and cover photo.

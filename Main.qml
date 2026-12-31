@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
 
@@ -19,6 +20,16 @@ ApplicationWindow {
     readonly property color muted: "#64685e"
     readonly property color line: "#deddd2"
     property string page: "library"
+    property string returnPage: "library"
+    property int weekOffset: 0
+    property var weekDays: []
+    property var cart: ({items:[],sources:[]})
+    property var selectedDay: ({})
+    readonly property var meals: weekDays.reduce((all, day) => all.concat(day.meals), [])
+    readonly property int remaining: cart.items.filter(item => !item.done).length
+    readonly property bool navigating: ["library","plan","shopping"].includes(page)
+    readonly property var scaled: dish.ingredients ? library.portions(dish.ingredients, servings.value, dish.servings || 1) : []
+    property var ready: []
     property var rows: []
     property var dish: ({})
     property var frames: []
@@ -36,12 +47,14 @@ ApplicationWindow {
         [r.title,r.ingredients,r.notes,r.creator].join(" ").toLowerCase().includes(search.text.toLowerCase().trim()))
 
     component Heading: Text {
+        textFormat: Text.PlainText
         font.family: "Georgia"
         font.pixelSize: 30
         color: ink
         wrapMode: Text.Wrap
     }
     component Hint: Text {
+        textFormat: Text.PlainText
         color: muted
         font.pixelSize: 14
         wrapMode: Text.Wrap
@@ -71,6 +84,23 @@ ApplicationWindow {
             verticalAlignment: Text.AlignVCenter
         }
         opacity: enabled ? 1 : 0.55
+    }
+    component ListCheck: CheckBox {
+        id: mark
+        indicator: Rectangle {
+            x: mark.leftPadding
+            y: Math.round((mark.height-height)/2)
+            implicitWidth: 23; implicitHeight: 23
+            radius: 6
+            color: mark.checked ? ink : "white"
+            border.color: mark.activeFocus ? rust : mark.checked ? ink : "#a7b0a2"
+            Rectangle {
+                visible: mark.checked
+                x: 6; y: 5; width: 8; height: 11; rotation: 45; color: "transparent"
+                Rectangle { anchors.right: parent.right; width: 2; height: 11; color: "white" }
+                Rectangle { anchors.bottom: parent.bottom; width: 8; height: 2; color: "white" }
+            }
+        }
     }
     component Field: TextField {
         id: entry
@@ -110,13 +140,19 @@ ApplicationWindow {
     function lines(text) {
         return (text || "").split("\n").filter(s => s.trim().length > 0)
     }
-    function browse() {
-        page = "library"
+    function refreshKitchen() {
+        weekDays = library.week(weekOffset)
+        cart = library.shopping()
+    }
+    function browse(destination = "library") {
+        page = destination
         library.cleanup()
         frames = []
         dish = {}
     }
     function openDish(row) {
+        if (navigating) returnPage = page
+        ready = []
         dish = row
         page = "recipe"
         recipeScroll.contentItem.contentY = 0
@@ -173,10 +209,11 @@ ApplicationWindow {
         }
         gallery.close()
     }
-    Component.onCompleted: rows = library.recipes()
+    Component.onCompleted: { rows = library.recipes(); refreshKitchen() }
     Connections {
         target: library
-        function onChanged() { rows = library.recipes() }
+        function onKitchenChanged() { refreshKitchen() }
+        function onChanged() { rows = library.recipes(); weekDays = library.week(weekOffset) }
         function onProgress(msg) { status = msg }
         function onProblem(msg) { busy = false; notify(msg) }
         function onReviewed(row) {
@@ -197,7 +234,7 @@ ApplicationWindow {
         color: ink
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: pad
+        anchors.leftMargin: pad
             anchors.rightMargin: pad
             spacing: 15
             Text {
@@ -208,6 +245,29 @@ ApplicationWindow {
                 color: "#fff7df"
             }
             Text { text: "●"; color: "#f29b64"; font.pixelSize: 13; Layout.alignment: Qt.AlignBottom; Layout.bottomMargin: 21 }
+            RowLayout {
+                visible: navigating && !busy
+                spacing: 3
+                Repeater {
+                    model: ["library", "plan", "shopping"]
+                    Button {
+                        required property string modelData
+                        required property int index
+                        property bool selected: page === modelData
+                        Layout.preferredWidth: [90,108,145][index] - (app.width < 920 ? 13 : 0)
+                        Layout.preferredHeight: 40
+                        contentItem: Text {
+                            id: label
+                            text: ["Recipes", "Meal plan", "Groceries" + (remaining ? "  " + remaining : "")][index]
+                            color: parent.selected ? ink : "#fff8e9"
+                            font.bold: true; font.pixelSize: 14
+                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle { radius: 20; color: parent.selected ? "#f4edda" : parent.hovered ? "#38584b" : "transparent" }
+                        onClicked: { browse(modelData); refreshKitchen() }
+                    }
+                }
+            }
             Item { Layout.fillWidth: true }
             Hint { visible: busy; text: status; color: "white"; Layout.maximumWidth: 320 }
             Action {
@@ -216,11 +276,11 @@ ApplicationWindow {
                 onClicked: { busy = false; library.cancel() }
             }
             Action {
-                visible: page !== "library"
-                text: page === "review" ? "Discard changes" : "‹   My recipes"
-                onClicked: page === "review" ? discard.open() : browse()
+                visible: !navigating
+                text: page === "review" ? "Discard changes" : returnPage === "plan" ? "‹   Meal plan" : "‹   My recipes"
+                onClicked: page === "review" ? discard.open() : browse(returnPage)
             }
-            Action { visible: page === "library" && !busy; text: "Write recipe"; onClicked: review({}) }
+            Action { visible: page === "library" && !busy && app.width >= 900; text: "Write recipe"; onClicked: review({}) }
             Action {
                 visible: page === "library" && !busy
                 primary: true
@@ -258,6 +318,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             spacing: 12
             Heading { text: "My recipes"; font.pixelSize: 38; Layout.fillWidth: true }
+            Action { visible: app.width < 900 && !busy; text: "Write"; onClicked: review({}) }
             Field { id: search; placeholderText: "Search dishes or ingredients"; Layout.maximumWidth: 320 }
             Action { id: favorites; text: "♥   Favorites"; checkable: true }
         }
@@ -451,7 +512,14 @@ ApplicationWindow {
                 ColumnLayout {
                     spacing: 14
                     Heading { text: dish.title || ""; textFormat: Text.PlainText; font.pixelSize: 35; Layout.fillWidth: true }
-                    Hint { text: [dish.creator,dish.time].filter(Boolean).join("   •   "); textFormat: Text.PlainText; Layout.fillWidth: true }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Action { text: "Start cooking"; primary: true; enabled: !!dish.steps; onClicked: beginCooking() }
+                        Action { text: "Plan meal"; onClicked: { refreshKitchen(); planDish.open() } }
+                        Action { text: "+ Groceries"; enabled: !!scaled.length; onClicked: addDish() }
+                    }
+                    Hint { visible: !!text; text: [dish.creator,dish.time].filter(Boolean).join("   •   "); textFormat: Text.PlainText; Layout.fillWidth: true }
                     RowLayout {
                         Action { text: "Edit"; onClicked: review(dish) }
                         Action {
@@ -490,7 +558,7 @@ ApplicationWindow {
                         }
                     }
                     Repeater {
-                        model: library.portions(dish.ingredients || "", servings.value, dish.servings || 1)
+                        model: scaled
                         RowLayout {
                             required property string modelData
                             required property int index
@@ -501,8 +569,10 @@ ApplicationWindow {
                                 Layout.preferredWidth: 54; Layout.preferredHeight: 54
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { preview = dish.pictures[index]; viewer.open() } }
                             }
-                            CheckBox {
+                            ListCheck {
                                 id: ingredient
+                                checked: ready.includes(index)
+                                onToggled: toggleReady(index)
                                 Layout.fillWidth: true
                                 contentItem: Text {
                                     leftPadding: ingredient.indicator.width + 9
@@ -561,11 +631,470 @@ ApplicationWindow {
         }
     }
     component Sheet: Dialog {
-        anchors.centerIn: parent
+        anchors.centerIn: Overlay.overlay
         modal: true
         width: Math.min(app.width - 50, 565)
         padding: 25
         background: Rectangle { color: "#faf8f1"; radius: 18 }
+    }
+    function addDish() {
+        library.shopFor([{recipe:dish.id, count:servings.value}])
+        browse("shopping")
+    }
+    function toggleReady(i) {
+        ready = ready.includes(i) ? ready.filter(n=>n !== i) : ready.concat([i])
+    }
+    function showWeek(offset) {
+        weekOffset = offset
+        weekDays = library.week(offset)
+    }
+    function pickDay(day) {
+        selectedDay = day
+        mealSearch.clear()
+        picker.open()
+    }
+    function schedule(row,day,count) {
+        library.planMeal(day.date,row.id,count)
+        picker.close()
+        planDish.close()
+    }
+    function openMeal(meal) {
+        let recipe = rows.find(row=>row.id === meal.recipe)
+        if (recipe) openDish(Object.assign({},recipe,{target:meal.count}))
+    }
+    function shopWeek() {
+        library.shopFor(meals)
+        if (meals.some(m=>cart.sources.some(s=>s.id === m.id))) browse("shopping")
+        else notify("Add ingredients to the planned recipes first.")
+    }
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: pad
+        anchors.topMargin: 28
+        anchors.bottomMargin: 18
+        visible: page === "plan"
+        spacing: 14
+        RowLayout {
+            Heading { text: "Meal plan"; font.pixelSize: 36; Layout.fillWidth: true }
+            Action { text: "Shop this week"; primary: true; enabled: meals.length > 0; onClicked: shopWeek() }
+        }
+        RowLayout {
+            spacing: 9
+            Action { text: "‹"; Accessible.name: "Previous week"; onClicked: showWeek(weekOffset-1) }
+            Action { text: "This week"; onClicked: showWeek(0) }
+            Action { text: "›"; Accessible.name: "Next week"; onClicked: showWeek(weekOffset+1) }
+            Hint {
+                Layout.leftMargin: 8
+                text: weekDays.length ? weekDays[0].label + "  –  " + weekDays[6].label + "  " + weekDays[6].date.slice(0,4) : ""
+            }
+            Item { Layout.fillWidth: true }
+            Hint { text: meals.length === 1 ? "1 meal" : meals.length + " meals" }
+        }
+        ListView {
+            id: planner
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            spacing: 8
+            model: weekDays
+            ScrollBar.vertical: ScrollBar {}
+            delegate: Rectangle {
+                required property var modelData
+                id: dayCard
+                width: planner.width - 15
+                height: Math.max(74, bookings.implicitHeight + 20)
+                radius: 14
+                color: modelData.today ? "#eef1e3" : "white"
+                border.color: modelData.today ? "#93a88c" : line
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 16
+                    Column {
+                        Layout.leftMargin: 7
+                        Layout.preferredWidth: 120
+                        Heading { text: dayCard.modelData.name; font.pixelSize: 20 }
+                        Hint { text: dayCard.modelData.label + (dayCard.modelData.today ? "   •   Today" : ""); color: dayCard.modelData.today ? rust : muted }
+                    }
+                    ColumnLayout {
+                        id: bookings
+                        Layout.fillWidth: true
+                        spacing: 7
+                        Repeater {
+                            model: dayCard.modelData.meals
+                            RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 12
+                                Picture { visible: !!modelData.cover; path: modelData.cover; Layout.preferredWidth: 60; Layout.preferredHeight: 50 }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.title
+                                    textFormat: Text.PlainText
+                                    color: ink; font.bold: true; font.pixelSize: 16
+                                    maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideRight
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: openMeal(modelData) }
+                                }
+                                Hint { text: modelData.serves ? "Serves " + modelData.count : modelData.count + "× batch" }
+                                Action { text: "×"; Accessible.name: "Remove meal"; onClicked: library.unplan(modelData.id) }
+                            }
+                        }
+                    }
+                    Action {
+                        text: "+  Add meal"
+                        onClicked: {
+                            if (!rows.length) { browse(); notify("Save a recipe to plan your first meal."); return }
+                            pickDay(dayCard.modelData)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Sheet {
+        id: planDish
+        ColumnLayout {
+            width: parent.width; spacing: 14
+            Heading { text: "Plan a meal" }
+            Hint { Layout.fillWidth: true; text: (dish.title || "") + (dish.servings ? "   •   Serves " : "   •   Batch × ") + servings.value }
+            RowLayout {
+                Action { text: "‹  Previous"; onClicked: showWeek(weekOffset-1) }
+                Action { text: "This week"; onClicked: showWeek(0) }
+                Action { text: "Next  ›"; onClicked: showWeek(weekOffset+1) }
+            }
+            Repeater {
+                model: weekDays
+                Action {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: modelData.name + "   " + modelData.label + (modelData.today ? "   •   Today" : "")
+                    onClicked: {
+                        schedule(dish,modelData,servings.value)
+                        browse("plan")
+                    }
+                }
+            }
+        }
+    }
+    Sheet {
+        id: picker
+        onOpened: mealSearch.forceActiveFocus()
+        ColumnLayout {
+            width: parent.width; spacing: 14
+            Heading { text: "Add to " + (selectedDay.name || "") }
+            Field { id: mealSearch; placeholderText: "Search your recipes" }
+            ListView {
+                id: choices
+                clip: true
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(app.height-250,350)
+                model: rows.filter(r=>r.title.toLowerCase().includes(mealSearch.text.trim().toLowerCase()))
+                ScrollBar.vertical: ScrollBar {}
+                Hint { visible: choices.count === 0; text: "No matching recipes." }
+                delegate: RowLayout {
+                    required property var modelData
+                    width: choices.width-16
+                    height: 70
+                    Picture { visible: !!modelData.cover; path: modelData.cover; Layout.preferredWidth: 56; Layout.preferredHeight: 54 }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Hint { Layout.fillWidth: true; text: modelData.title; color: ink; font.bold: true; maximumLineCount: 2; elide: Text.ElideRight }
+                        Hint { text: modelData.servings ? "Servings" : "Batches" }
+                    }
+                    SpinBox { id: planned; from: 1; to: 9999; value: modelData.target || 1; editable: true }
+                    Action { text: "Add"; primary: true; onClicked: schedule(modelData,selectedDay,planned.value) }
+                }
+            }
+        }
+    }
+    function copyGroceries() {
+        library.copyText(cart.items.filter(row=>!row.done).map(row=>row.text).join("\n"))
+        notify("Copied the remaining ingredients")
+    }
+    function addExtra() {
+        library.extra(extraItem.text)
+        extraItem.clear()
+        extraItem.forceActiveFocus()
+    }
+    RowLayout {
+        anchors.fill: parent
+        anchors.margins: pad
+        anchors.topMargin: 32
+        anchors.bottomMargin: 28
+        visible: page === "shopping"
+        spacing: 22
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 15
+            RowLayout {
+                Heading { text: "Groceries"; font.pixelSize: 36; Layout.fillWidth: true }
+                Action { text: "Copy remaining"; enabled: remaining > 0; onClicked: copyGroceries() }
+            }
+            RowLayout {
+                Field { id: extraItem; placeholderText: "Add another item"; onAccepted: addExtra() }
+                Action { text: "+ Add"; primary: true; enabled: !!extraItem.text.trim(); onClicked: addExtra() }
+            }
+            RowLayout {
+                Hint { text: cart.items.length ? remaining + " left  ·  " + (cart.items.length-remaining) + " picked up" : "Your list is empty" }
+                Rectangle {
+                    Layout.fillWidth: true; height: 6; radius: 3; color: "#ebe7da"
+                    Rectangle {
+                        height: 6; radius: 3; color: "#638758"
+                        width: cart.items.length ? parent.width*(1 - remaining/cart.items.length) : 0
+                    }
+                }
+            }
+            ListView {
+                id: shoppingRows
+                Layout.fillHeight: true
+                Layout.fillWidth: true
+                clip: true
+                model: cart.items
+                spacing: 6
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Rectangle {
+                    required property var modelData
+                    width: shoppingRows.width-12
+                    height: Math.max(66, entryRow.implicitHeight+20)
+                    radius: 10
+                    border.color: line
+                    color: modelData.done ? "#efefe5" : "white"
+                    RowLayout {
+                        id: entryRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 12
+                        width: parent.width-24
+                        ListCheck {
+                            id: tickBox
+                            Layout.fillWidth: true
+                            checked: modelData.done
+                            Accessible.name: modelData.text
+                            onToggled: library.tick(modelData.text,checked)
+                            contentItem: Column {
+                                leftPadding: tickBox.indicator.width + 12
+                                spacing: 3
+                                Hint {
+                                    width: parent.width-parent.leftPadding
+                                    text: modelData.text
+                                    font.pixelSize: 17; font.strikeout: modelData.done
+                                    color: modelData.done ? muted : ink
+                                }
+                                Hint { width: parent.width-parent.leftPadding; text: modelData.sources.join("   •   "); font.pixelSize: 12 }
+                            }
+                        }
+                        Action {
+                            visible: modelData.extraIds.length > 0
+                            text: "×"; Accessible.name: "Remove extra"
+                            onClicked: modelData.extraIds.forEach(uid=>library.dropSource(uid))
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            Layout.preferredWidth: Math.min(325,app.width*0.31)
+            Layout.fillHeight: true
+            color: "#ede8d9"; radius: 18
+            ColumnLayout {
+                anchors.fill: parent; anchors.margins: 18
+                spacing: 14
+                Heading { text: "On the list"; font.pixelSize: 24 }
+                Hint {
+                    Layout.fillWidth: true
+                    text: "Add ingredients from a recipe or shop your meal plan. Re-add a recipe to update its portions."
+                }
+                Action { text: "Open meal plan"; onClicked: { refreshKitchen(); browse("plan") } }
+                ListView {
+                    id: shoppingSources
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: cart.sources.filter(s=>s.title !== "Extra")
+                    spacing: 10
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: RowLayout {
+                        required property var modelData
+                        width: shoppingSources.width-8
+                        Hint { text: modelData.title; Layout.fillWidth: true; color: ink; font.bold: true }
+                        Action { text: "×"; Accessible.name: "Remove recipe ingredients"; onClicked: library.dropSource(modelData.id) }
+                    }
+                }
+                Action { text: "Clear list"; accent: true; visible: cart.items.length > 0; onClicked: clearShopping.open() }
+            }
+        }
+    }
+    Sheet {
+        id: clearShopping
+        title: "Clear all groceries and check marks?"
+        standardButtons: Dialog.Yes | Dialog.No
+        onAccepted: library.dropSource("")
+    }
+    readonly property var directions: lines(dish.steps)
+    property int stepIndex: 0
+    property int secondsLeft: 0
+    property double deadline: 0
+    property int clockStep: 0
+    property bool rang: false
+    function durationIn(text) {
+        let match = text.match(/\b(\d+(?:\.\d+)?)\s*(?:(?:[-–—]|to)\s*\d+\s*)?(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b/i)
+        if (!match) return 0
+        if (/[\/\d.]\s*$/.test(text.slice(0,match.index))) return 0
+        let unit = match[2].toLowerCase()[0]
+        return Math.min(86399, Math.round(Number(match[1]) * (unit === "h" ? 3600 : unit === "m" ? 60 : 1)))
+    }
+    function timeText(t) {
+        return Math.floor(t/60) + ":" + String(t%60).padStart(2,"0")
+    }
+    function moveStep(n) {
+        stepIndex = n
+        directionText.contentItem.contentY = 0
+        if (!secondsLeft && !rang) minuteBox.value = Math.ceil(durationIn(directions[n] || "")/60) || 5
+    }
+    function beginCooking() {
+        moveStep(0)
+        cooking.open()
+    }
+    function startClock(seconds) {
+        if (seconds <= 0) return
+        if (!secondsLeft) clockStep = stepIndex+1
+        rang = false
+        secondsLeft = seconds
+        deadline = Date.now() + seconds*1000
+    }
+    function resetClock() {
+        deadline = 0
+        secondsLeft = 0
+        rang = false
+    }
+    Timer {
+        interval: 250; repeat: true
+        running: deadline > 0
+        onTriggered: {
+            secondsLeft = Math.max(0, Math.ceil((deadline-Date.now())/1000))
+            if (secondsLeft === 0) {
+                deadline = 0
+                rang = true
+                library.ring()
+            }
+        }
+    }
+    Popup {
+        id: cooking
+        anchors.centerIn: Overlay.overlay
+        width: app.width-40; height: app.height-40
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        padding: 24
+        background: Rectangle { radius: 18; color: "#faf8f1" }
+        function leave() { resetClock(); close() }
+        Shortcut { sequence: "Right"; enabled: cooking.opened && stepIndex+1 < directions.length; onActivated: moveStep(stepIndex+1) }
+        Shortcut { sequence: "Left"; enabled: cooking.opened && stepIndex > 0; onActivated: moveStep(stepIndex-1) }
+        Shortcut { sequence: "Escape"; enabled: cooking.opened; onActivated: cooking.leave() }
+        contentItem: ColumnLayout {
+            spacing: 16
+            RowLayout {
+                Heading { text: dish.title || ""; font.pixelSize: 26; Layout.fillWidth: true; maximumLineCount: 1; elide: Text.ElideRight }
+                Hint { text: dish.servings ? "Serves " + servings.value : servings.value + "× batch" }
+                Action { text: "Exit cooking"; onClicked: cooking.leave() }
+            }
+            RowLayout {
+                Layout.fillHeight: true
+                Layout.fillWidth: true
+                spacing: 18
+                Rectangle {
+                    radius: 14; color: "#eeeada"
+                    Layout.preferredWidth: Math.min(330,app.width*.30)
+                    Layout.fillHeight: true
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 16
+                        Heading { text: "Ingredients"; font.pixelSize: 23 }
+                        Hint { text: ready.length + " of " + scaled.length + " ready" }
+                        ListView {
+                            id: mise
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            clip: true; spacing: 7
+                            model: scaled
+                            ScrollBar.vertical: ScrollBar {}
+                            delegate: ListCheck {
+                                required property int index
+                                required property string modelData
+                                id: part
+                                width: mise.width-9
+                                checked: ready.includes(index)
+                                onToggled: toggleReady(index)
+                                contentItem: Hint {
+                                    text: modelData; font.pixelSize: 16
+                                    leftPadding: part.indicator.width + 9
+                                    color: part.checked ? muted : ink
+                                    font.strikeout: part.checked
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    radius: 15; color: "white"; border.color: line
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: app.width > 900 ? 30 : 15
+                        spacing: 18
+                        Hint { text: "STEP   " + (stepIndex+1) + "   OF   " + directions.length; color: rust; font.bold: true; font.letterSpacing: 1.5 }
+                        Row {
+                            id: stepTrack
+                            Layout.fillWidth: true
+                            spacing: Math.min(5,width/(2*Math.max(1,directions.length)))
+                            Repeater {
+                                model: directions.length
+                                Rectangle {
+                                    required property int index
+                                    height: 5; width: stepTrack.width / directions.length - stepTrack.spacing
+                                    radius: 2; color: index <= stepIndex ? rust : line
+                                }
+                            }
+                        }
+                        ScrollView {
+                            id: directionText
+                            clip: true; Layout.fillHeight: true; Layout.fillWidth: true
+                            contentWidth: availableWidth
+                            Heading { width: directionText.availableWidth-14; text: directions[stepIndex] || ""; lineHeight: 1.25; font.pixelSize: app.width > 960 ? 31 : 24 }
+                        }
+                        ColumnLayout {
+                            visible: !secondsLeft && !rang
+                            Hint { text: "Step timer" }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 7
+                                Action {
+                                    property int suggested: durationIn(directions[stepIndex] || "")
+                                    visible: suggested > 0
+                                    text: "Start  " + timeText(suggested)
+                                    onClicked: startClock(suggested)
+                                }
+                                SpinBox { id: minuteBox; from: 1; to: 999; editable: true; Accessible.name: "Minutes" }
+                                Action { text: "Start min"; onClicked: startClock(minuteBox.value * 60) }
+                            }
+                        }
+                        RowLayout {
+                            visible: !!secondsLeft || rang
+                            Heading { text: rang ? "Time’s up" : timeText(secondsLeft); color: rust; font.pixelSize: 25 }
+                            Hint { text: "Step " + clockStep; Layout.fillWidth: true }
+                            Action { visible: !!secondsLeft; text: deadline ? "Pause" : "Resume"; onClicked: { if (deadline) deadline = 0; else startClock(secondsLeft) } }
+                            Action { text: rang ? "Done" : "Cancel"; onClicked: resetClock() }
+                        }
+                        RowLayout {
+                            Action { text: "‹  Back"; enabled: stepIndex > 0; onClicked: moveStep(stepIndex-1) }
+                            Item { Layout.fillWidth: true }
+                            Action {
+                                primary: true
+                                text: stepIndex+1 === directions.length ? "Finish" : "Next step   ›"
+                                onClicked: stepIndex+1 === directions.length ? cooking.leave() : moveStep(stepIndex+1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     Sheet {
         id: importer
@@ -574,7 +1103,13 @@ ApplicationWindow {
             width: parent.width
             spacing: 16
             Heading { text: "Import a recipe" }
-            Field { id: link; placeholderText: "Paste a YouTube or Instagram link"; onAccepted: importLink("") }
+            RowLayout {
+                Field { id: link; placeholderText: "YouTube or Instagram link"; onAccepted: importLink("") }
+                Action {
+                    text: "Paste link"
+                    onClicked: { link.selectAll(); link.paste(); link.forceActiveFocus() }
+                }
+            }
             CheckBox { id: deep; text: "Analyze video frames and missing speech locally" }
             Hint {
                 Layout.fillWidth: true

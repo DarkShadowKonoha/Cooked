@@ -1,4 +1,5 @@
 import json
+from datetime import date, timedelta
 from fractions import Fraction
 from pathlib import Path
 import shutil
@@ -12,12 +13,13 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
 from extract import photo
-from recipe import canonical, parse, scale
+from recipe import canonical, grocery_items, parse, scale
 
 ROOT = Path(__file__).resolve().parent
 
 
 class Library(QObject):
+    kitchenChanged = Signal()
     changed = Signal()
     progress = Signal(str)
     reviewed = Signal("QVariantMap")
@@ -31,6 +33,13 @@ class Library(QObject):
         self.media.mkdir(exist_ok=True)
         self.db = sqlite3.connect(folder / "recipes.db")
         self.db.execute("CREATE TABLE IF NOT EXISTS recipes (id TEXT PRIMARY KEY, data TEXT)")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS meals (
+                id TEXT PRIMARY KEY, day TEXT, recipe TEXT, portions INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS groceries (id TEXT PRIMARY KEY, data TEXT);
+            CREATE TABLE IF NOT EXISTS purchased (item TEXT PRIMARY KEY);
+        """)
         self.worker = QProcess(self)
         self.worker.readyReadStandardOutput.connect(self.read_progress)
         self.worker.finished.connect(self.finish)
@@ -42,6 +51,112 @@ class Library(QObject):
     @Slot(result="QVariantList")
     def recipes(self):
         return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM recipes ORDER BY rowid DESC")]
+
+    @Slot(int, result="QVariantList")
+    def week(self, offset):
+        today = date.today()
+        start = today + timedelta(days=offset * 7 - today.weekday())
+        days = {}
+        for index in range(7):
+            day = start + timedelta(days=index)
+            days[day.isoformat()] = dict(date=day.isoformat(), name=day.strftime("%A"),
+                                         label=day.strftime("%d %b"), today=day == today, meals=[])
+        query = """SELECT meals.id, day, portions, data FROM meals JOIN recipes ON recipes.id=meals.recipe
+                   WHERE day BETWEEN ? AND ? ORDER BY meals.rowid"""
+        for uid, day, count, data in self.db.execute(query, (min(days), max(days))):
+            row = json.loads(data)
+            days[day]["meals"].append(dict(id=uid, recipe=row["id"], title=row["title"],
+                                           cover=row.get("cover", ""), count=count, serves=bool(row["servings"])))
+        return list(days.values())
+
+    @Slot(str, str, int)
+    def planMeal(self, day, uid, count):
+        with self.db:
+            self.db.execute("""INSERT INTO meals SELECT ?,?,id,? FROM recipes WHERE id=?""",
+                            (uuid4().hex, date.fromisoformat(day).isoformat(), max(1, count), uid))
+        self.kitchenChanged.emit()
+
+    @Slot(str)
+    def unplan(self, uid):
+        with self.db:
+            self.db.execute("DELETE FROM meals WHERE id=?", (uid,))
+        self.kitchenChanged.emit()
+
+    @Slot(result="QVariantMap")
+    def shopping(self):
+        sources = [dict(json.loads(data), id=uid) for uid, data in
+                   self.db.execute("SELECT id,data FROM groceries ORDER BY rowid")]
+        checked = {row[0] for row in self.db.execute("SELECT item FROM purchased")}
+        items = grocery_items(sources)
+        for item in items:
+            item["done"] = item["text"] in checked
+        return dict(items=items, sources=sources)
+
+    @Slot("QVariantList")
+    def shopFor(self, selections):
+        # Snapshot the chosen portions. Re-adding a recipe or planned meal replaces that entry.
+        with self.db:
+            for entry in selections:
+                uid = entry["recipe"]
+                found = self.db.execute("SELECT data FROM recipes WHERE id=?", (uid,)).fetchone()
+                if not found:
+                    continue
+                row = json.loads(found[0])
+                target = entry["count"]
+                lines = self.portions(row["ingredients"], target, row["servings"] or 1)
+                if lines:
+                    unit = "servings" if row["servings"] else "× batch"
+                    self.putItems(entry.get("id") or uid, f"{row['title']} · {target} {unit}", lines)
+            self.refreshChecks()
+        self.kitchenChanged.emit()
+
+    def putItems(self, uid, title, lines):
+        data = json.dumps(dict(title=title, lines=lines, manual=title == "Extra"))
+        self.db.execute("INSERT INTO groceries VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                        (uid, data))
+
+    def refreshChecks(self):
+        valid = {item["text"] for item in self.shopping()["items"]}
+        self.db.executemany("DELETE FROM purchased WHERE item=?",
+                            [(text,) for text, in self.db.execute("SELECT item FROM purchased") if text not in valid])
+
+    @Slot(str)
+    def extra(self, text):
+        if text.strip():
+            with self.db:
+                self.putItems(uuid4().hex, "Extra", [text.strip()])
+            self.kitchenChanged.emit()
+
+    @Slot(str, bool)
+    def tick(self, text, done):
+        with self.db:
+            if done:
+                self.db.execute("INSERT OR IGNORE INTO purchased VALUES (?)", (text,))
+            else:
+                self.db.execute("DELETE FROM purchased WHERE item=?", (text,))
+        self.kitchenChanged.emit()
+
+    @Slot(str)
+    def dropSource(self, uid):
+        with self.db:
+            if uid:
+                self.db.execute("DELETE FROM groceries WHERE id=?", (uid,))
+            else:
+                self.db.execute("DELETE FROM groceries")
+            self.refreshChecks()
+        self.kitchenChanged.emit()
+
+    @Slot(str)
+    def copyText(self, text):
+        QGuiApplication.clipboard().setText(text)
+
+    @Slot()
+    def ring(self):
+        import winsound
+        winsound.MessageBeep()
+        window = QGuiApplication.focusWindow()
+        if window:
+            window.alert(4000)
 
     @Slot(str, result="QVariantMap")
     def parseText(self, text):
@@ -169,6 +284,7 @@ class Library(QObject):
     @Slot(str)
     def remove(self, uid):
         with self.db:
+            self.db.execute("DELETE FROM meals WHERE recipe=?", (uid,))
             deleted = self.db.execute("DELETE FROM recipes WHERE id=? RETURNING data", (uid,)).fetchone()
         if deleted:
             self.release(json.loads(deleted[0]))
