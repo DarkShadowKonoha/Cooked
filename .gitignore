@@ -5,6 +5,16 @@ __pycache__/
 *.py[cod]
 .env
 .env.*
+*.env
+*.env.*
+*.pem
+*.pfx
+*.key
+*.p12
+*credentials*.json
+*secrets*.json
+*api_key*.txt
+*api-key*.txt
 .cache/
 *.db
 *.db-*

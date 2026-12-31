@@ -13,12 +13,15 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
 from extract import photo
+from gemini import preview, request_body, ReviewError
+from vault import WindowsVault, VaultError
 from recipe import canonical, grocery_items, parse, scale, group_recipe, sections_for
 
 ROOT = Path(__file__).resolve().parent
 
 
 class Library(QObject):
+    suggestionsReady = Signal("QVariantMap")
     kitchenChanged = Signal()
     changed = Signal()
     progress = Signal(str)
@@ -41,12 +44,85 @@ class Library(QObject):
             CREATE TABLE IF NOT EXISTS purchased (item TEXT PRIMARY KEY);
         """)
         self.worker = QProcess(self)
+        # A separate pipe avoids using the video importer's on-disk job files.
+        self.assistant = QProcess(self)
+        self.assistant.setWorkingDirectory(str(ROOT))
+        self.assistant.setStandardErrorFile(QProcess.nullDevice())
+        self.assistant.finished.connect(self.finishImprove)
+        self.ignoreResult = False
         self.worker.readyReadStandardOutput.connect(self.read_progress)
         self.worker.finished.connect(self.finish)
         self.worker.setWorkingDirectory(str(folder))
         self.worker.setStandardErrorFile(QProcess.nullDevice())
         self.temp = None
         self.cancelled = False
+
+    @Slot(result=str)
+    def keyState(self):
+        try:
+            return "saved" if WindowsVault().read(check_only=True) else "empty"
+        except (OSError, VaultError):
+            return "unavailable"
+
+    @Slot(str, result=str)
+    def storeKey(self, text):
+        try:
+            WindowsVault().save(text)
+            return ""
+        except VaultError as exc:
+            return str(exc)
+        except OSError:
+            return "Windows Credential Manager is unavailable."
+
+    @Slot(result=str)
+    def forgetKey(self):
+        try:
+            WindowsVault().forget()
+            return ""
+        except (OSError, VaultError):
+            return "Check the Cooked entry in Windows Credential Manager."
+
+    @Slot("QVariantList", str, result=str)
+    def reviewText(self, groups, evidence):
+        return preview(groups, evidence)
+
+    @Slot("QVariantList", str, result=str)
+    def improve(self, groups, text):
+        if self.assistant.state() != QProcess.NotRunning:
+            return "A review is already running."
+        try:
+            request_body(text)
+        except ReviewError as exc:
+            return str(exc)
+        self.ignoreResult = False
+        self.assistant.readAllStandardOutput()
+        args = [] if getattr(sys, "frozen", False) else [str(ROOT / "main.py")]
+        self.assistant.start(sys.executable, args + ["--improve"])
+        if not self.assistant.waitForStarted(2000):
+            return "The review process could not start."
+        payload = json.dumps(dict(parts=groups, text=text)).encode("utf8")
+        self.assistant.write(payload)
+        self.assistant.closeWriteChannel()
+        return ""
+
+    @Slot()
+    def stopImprove(self):
+        self.ignoreResult = True
+        if self.assistant.state() != QProcess.NotRunning:
+            self.assistant.kill()
+            self.assistant.waitForFinished(2500)
+
+    def finishImprove(self, code, status):
+        data = bytes(self.assistant.readAllStandardOutput())
+        if self.ignoreResult:
+            return
+        try:
+            result = json.loads(data)
+            if code or not isinstance(result, dict):
+                raise ValueError
+        except (ValueError, UnicodeError):
+            result = {"error": "Review stopped. The original draft is intact."}
+        self.suggestionsReady.emit(result)
 
     @Slot(result="QVariantList")
     def recipes(self):
@@ -308,6 +384,7 @@ def main():
     folder = Path(QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)) / "Cooked"
     library = Library(folder)
     app.aboutToQuit.connect(library.cancel)
+    app.aboutToQuit.connect(library.stopImprove)
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("library", library)
     engine.load(ROOT / "Main.qml")
@@ -317,7 +394,10 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--worker"]:
+    if sys.argv[1:2] == ["--improve"]:
+        from gemini import run
+        sys.exit(run())
+    elif sys.argv[1:2] == ["--worker"]:
         from extract import run_worker
         run_worker(Path(sys.argv[2]))
     else:

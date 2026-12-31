@@ -154,6 +154,7 @@ ApplicationWindow {
         recipeScroll.contentItem.contentY = 0
     }
     function review(row) {
+        improveSheet.undoParts = ""
         dish = row
         nameField.text = row.title || ""
         source.text = row.source || ""
@@ -235,6 +236,7 @@ ApplicationWindow {
         target: library
         function onKitchenChanged() { refreshKitchen() }
         function onChanged() { rows = library.recipes(); weekDays = library.week(weekOffset) }
+        function onSuggestionsReady(reply) { improveSheet.handleReply(reply) }
         function onProgress(msg) { status = msg }
         function onProblem(msg) { busy = false; notify(msg) }
         function onReviewed(row) {
@@ -505,6 +507,22 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignTop
                 spacing: 13
+                RowLayout {
+                    Layout.fillWidth: true
+                    Action {
+                        id: improveButton
+                        text: "Improve draft"
+                        onClicked: improveSheet.present()
+                    }
+                    Hint { text: "Gemini  ·  optional"; visible: !improveSheet.undoParts; Layout.fillWidth: true }
+                    Action {
+                        text: "Undo review"; visible: !!improveSheet.undoParts
+                        onClicked: {
+                            loadParts({components:JSON.parse(improveSheet.undoParts)})
+                            improveSheet.undoParts = ""
+                        }
+                    }
+                }
                 Heading { text: "Source text"; font.pixelSize: 25 }
                 Hint { Layout.fillWidth: true; text: "Check quantities against the original. Paste a caption here to fill the recipe." }
                 Action {
@@ -675,7 +693,7 @@ ApplicationWindow {
         id: viewer
         anchors.centerIn: parent
         width: app.width - 100
-        height: app.height - 100
+            height: app.height - 100
         modal: true
         background: Rectangle { color: "#18291f"; radius: 12 }
         contentItem: Image {
@@ -1158,6 +1176,257 @@ ApplicationWindow {
                                 onClicked: stepIndex+1 === directions.length ? cooking.leave() : moveStep(stepIndex+1)
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+    Sheet {
+        id: improveSheet
+        width: Math.min(app.width-48, 740)
+        height: Math.min(app.height-48, 700)
+        closePolicy: Popup.CloseOnEscape
+        property string phase: "confirm"
+        property string keyStatus: ""
+        property string feedback: ""
+        property var parts: []
+        property var proposals: []
+        property var chosen: []
+        property string before: ""
+        property string undoParts: ""
+        function present() {
+            parts = readParts()
+            before = JSON.stringify(parts)
+            feedback = ""
+            proposals = []
+            chosen = []
+            keyStatus = library.keyState()
+            phase = keyStatus === "saved" ? "confirm" : "key"
+            payload.text = library.reviewText(parts,original.text)
+            open()
+            if (phase === "key") tokenEntry.forceActiveFocus()
+        }
+        function storeKey() {
+            let err = library.storeKey(tokenEntry.text)
+            tokenEntry.clear()
+            feedback = err
+            if (err) return
+            keyStatus = "saved"
+            phase = "confirm"
+        }
+        function send() {
+            if (phase !== "confirm" || keyStatus !== "saved") return
+            feedback = library.improve(parts,payload.text)
+            if (!feedback) phase = "sending"
+        }
+        function handleReply(reply) {
+            if (!visible || phase !== "sending") return
+            if (reply.error) {
+                phase = "confirm"
+                feedback = reply.error
+                return
+            }
+            proposals = reply.items || []
+            chosen = []
+            phase = "results"
+        }
+        function selectChange(i) {
+            chosen = chosen.includes(i) ? chosen.filter(n=>n!==i) : chosen.concat([i])
+        }
+        function applyChanges() {
+            if (phase !== "results" || !chosen.length) return
+            if (before !== JSON.stringify(readParts())) {
+                feedback = "The recipe changed. Close and start a fresh review."
+                return
+            }
+            let edits = JSON.parse(before)
+            // Insert in reverse order after a fixed step so related additions keep their order.
+            let selected = proposals.filter((p,i)=>chosen.includes(i))
+            for (let p of selected.filter(p=>p.after).reverse().concat(selected.filter(p=>!p.after))) {
+                let row = edits[p.part]
+                let field = p.kind === "step" ? "steps" : "ingredients"
+                let values = lines(row[field])
+                if (p.original) {
+                    let target = values.findIndex(s=>s.trim() === p.original)
+                    if (target < 0) { feedback = "The quantity no longer matches. Review the draft again."; return }
+                    values[target] = p.text
+                } else if (p.after) {
+                    let anchor = values.findIndex(s=>s.trim() === p.after)
+                    if (anchor < 0) { feedback = "The step no longer matches. Review the draft again."; return }
+                    values.splice(anchor+1,0,p.text)
+                } else values.push(p.text)
+                row[field] = values.join("\n")
+            }
+            undoParts = before
+            loadParts({components:edits})
+            close()
+            notify("Updated the draft. Check the quantities before saving.")
+        }
+        onClosed: {
+            tokenEntry.clear()
+            if (phase === "sending") library.stopImprove()
+            parts = []; proposals = []; chosen = []
+            payload.clear()
+            before = ""; feedback = ""; phase = "confirm"
+        }
+        contentItem: ColumnLayout {
+            spacing: 13
+            RowLayout {
+                Layout.fillWidth: true
+                Heading { text: improveSheet.phase === "results" ? "Review suggestions" : "Improve draft"; Layout.fillWidth: true; font.pixelSize: 29 }
+                Action {
+                    visible: improveSheet.phase === "confirm"
+                    text: "Manage key"
+                    onClicked: { improveSheet.feedback = ""; improveSheet.phase = "key"; tokenEntry.forceActiveFocus() }
+                }
+            }
+            Hint {
+                visible: !!improveSheet.feedback
+                text: improveSheet.feedback; color: rust; Layout.fillWidth: true
+            }
+            ColumnLayout {
+                visible: improveSheet.phase === "key"
+                Layout.fillWidth: true; Layout.fillHeight: true
+                spacing: 16
+                Hint { Layout.fillWidth: true; color: ink; font.bold: true; text: "Gemini is optional. Local extraction works without a key." }
+                Hint {
+                    Layout.fillWidth: true
+                    text: improveSheet.keyStatus === "saved"
+                        ? "A key is stored for this Windows account on this PC. Enter a new key to replace it, or remove the saved key."
+                        : "Enter your Gemini API key below. Cooked stores it in Windows Credential Manager for your account on this PC."
+                }
+                Field {
+                    id: tokenEntry
+                    echoMode: TextInput.Password
+                    passwordMaskDelay: 0
+                    inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                    placeholderText: "Gemini API key"
+                    onAccepted: if (text.trim()) improveSheet.storeKey()
+                }
+                Hint {
+                    Layout.fillWidth: true
+                    text: "Saving the key stays local. Only Send to Gemini contacts Google, using your key for authentication. Google’s usage limits and billing may apply."
+                }
+                Action { text: "Open Google AI Studio"; onClicked: Qt.openUrlExternally("https://aistudio.google.com/apikey") }
+                Item { Layout.fillHeight: true }
+                RowLayout {
+                    Action {
+                        visible: improveSheet.keyStatus === "saved"; accent: true; text: "Forget key"
+                        onClicked: {
+                            let err = library.forgetKey()
+                            tokenEntry.clear()
+                            if (err) { improveSheet.feedback = err; return }
+                            improveSheet.keyStatus = "empty"
+                            improveSheet.feedback = "Key removed from this PC."
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    Action {
+                        text: improveSheet.keyStatus === "saved" ? "Back" : "Cancel"
+                        onClicked: {
+                            tokenEntry.clear()
+                            if (improveSheet.keyStatus === "saved") { improveSheet.phase = "confirm"; improveSheet.feedback = "" }
+                            else improveSheet.close()
+                        }
+                    }
+                    Action { text: "Save key"; primary: true; enabled: !!tokenEntry.text.trim(); onClicked: improveSheet.storeKey() }
+                }
+            }
+            ColumnLayout {
+                visible: improveSheet.phase === "confirm"
+                Layout.fillWidth: true; Layout.fillHeight: true
+                spacing: 12
+                Hint { Layout.fillWidth: true; text: "Google Gemini will receive the text below and a request to find missing ingredients, amounts and steps. You can remove links or private details before sending." }
+                Hint { Layout.fillWidth: true; font.bold: true; color: ink; text: "Review what you’ll send" }
+                ScrollView {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: availableWidth
+                    TextArea {
+                        id: payload
+                        textFormat: TextEdit.PlainText
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        padding: 14; color: ink
+                        background: Rectangle { radius: 10; color: "white"; border.color: line }
+                    }
+                }
+                Hint {
+                    Layout.fillWidth: true
+                    text: "Text only  ·  " + payload.text.length + " / 48,000 characters. Your draft stays editable after review."
+                }
+                RowLayout {
+                    Action { text: "Cancel"; onClicked: improveSheet.close() }
+                    Item { Layout.fillWidth: true }
+                    Action {
+                        primary: true; text: "Send to Gemini"
+                        enabled: !!payload.text.trim() && payload.text.length <= 48000
+                        onClicked: improveSheet.send()
+                    }
+                }
+            }
+            ColumnLayout {
+                visible: improveSheet.phase === "sending"
+                Layout.fillHeight: true; Layout.fillWidth: true
+                BusyIndicator { running: parent.visible; Layout.alignment: Qt.AlignHCenter }
+                Hint { text: "Checking your draft with Gemini…"; Layout.alignment: Qt.AlignHCenter }
+                Action { text: "Stop review"; Layout.alignment: Qt.AlignHCenter; onClicked: improveSheet.close() }
+            }
+            ColumnLayout {
+                visible: improveSheet.phase === "results"
+                Layout.fillHeight: true; Layout.fillWidth: true
+                spacing: 12
+                Hint {
+                    Layout.fillWidth: true
+                    text: improveSheet.proposals.length
+                        ? "Choose the changes to apply. Compare each suggestion with its source quote, especially amounts."
+                        : "No new suggestions could be verified against the submitted text. Check the source or try a clearer caption."
+                }
+                ListView {
+                    id: suggestions
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    spacing: 9; clip: true
+                    model: improveSheet.proposals
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: Rectangle {
+                        id: proposalCard
+                        required property int index
+                        required property var modelData
+                        width: suggestions.width-12
+                        implicitHeight: proposed.implicitHeight+25
+                        radius: 12
+                        border.color: proposed.checked ? ink : line
+                        color: proposed.checked ? "#edf0e3" : "white"
+                        ListCheck {
+                            id: proposed
+                            anchors.centerIn: parent
+                            width: parent.width-20
+                            checked: improveSheet.chosen.includes(proposalCard.index)
+                            onToggled: improveSheet.selectChange(proposalCard.index)
+                            contentItem: Column {
+                                width: proposed.width-proposed.leftPadding-proposed.rightPadding
+                                leftPadding: proposed.indicator.width+14; spacing: 6
+                                Hint {
+                                    width: parent.width-parent.leftPadding; color: rust; font.bold: true
+                                    text: ((improveSheet.parts[modelData.part] || {}).name || "Part " + (modelData.part+1))
+                                          + "   •   " + ({step:"Add step",quantity:"Update amount",ingredient:"Add ingredient"})[modelData.kind]
+                                }
+                                Hint { visible: !!text; text: modelData.original; font.strikeout: true; width: parent.width-parent.leftPadding }
+                                Hint { text: modelData.text; width: parent.width-parent.leftPadding; font.pixelSize: 17; color: ink }
+                                Hint { visible: !!modelData.after; text: "After: " + modelData.after; width: parent.width-parent.leftPadding }
+                                Hint { text: "Source: “" + modelData.quote + "”"; width: parent.width-parent.leftPadding; font.italic: true }
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    Action { text: "Discard"; onClicked: improveSheet.close() }
+                    Item { Layout.fillWidth: true }
+                    Action {
+                        text: "Apply selected (" + improveSheet.chosen.length + ")"
+                        primary: true; enabled: improveSheet.chosen.length > 0
+                        onClicked: improveSheet.applyChanges()
                     }
                 }
             }

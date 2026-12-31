@@ -19,6 +19,21 @@ The plan, grocery list and purchases are stored locally alongside the recipes. I
 
 If Instagram withholds the media, keep the link in the review screen, paste the caption into **Source text** and select **Extract from text**. Use separate *Ingredients* and *Method* headings for best results. You can also choose **Local video** or write the recipe manually. Reopening an imported link takes you to the saved recipe.
 
+### Optional Gemini review
+
+Local extraction is the default. **Improve draft** is a separate text review that you can skip. It works on a new import or an existing recipe in Edit.
+
+1. Use **Improve draft** beside **Source text**. Enter the key in the masked control and choose **Save key**. Create a dedicated key restricted to the Gemini API in [Google AI Studio](https://aistudio.google.com/apikey). Keep the key out of chats, recipe fields and project files.
+2. Read the preview. It starts with each recipe part, its ingredients and directions, followed by the source text. Remove personal details and links you want to keep private. Preview edits change only the request.
+3. **Send to Gemini** sends that text with recipe instructions and a response format to Google's Gemini 3.1 Flash-Lite API. Each request needs this explicit action. Cooked sends no video, photos, library database or other recipes. Source text itself can include links and names. Check [Google's data terms](https://ai.google.dev/gemini-api/terms) and [pricing](https://ai.google.dev/gemini-api/docs/pricing).
+4. Check each suggested change against the quoted source. Select the ones you want, then **Apply selected**. Cooked checks that quotes appear in the text and filters unsupported numbers. An authentic quote can still be misinterpreted. If a quantity is absent from the source, check the video and fill it in yourself. **Discard** leaves the draft alone. **Save recipe** is still required.
+
+**Key storage.** Cooked stores its key in Windows Credential Manager as a local generic credential named `Cooked/Gemini` for this Windows user. **Improve draft → Manage key → Forget key** deletes the local credential. Revoke the key in Google AI Studio to disable it at Google. Processes running as your Windows user can also access generic credentials. Use a dedicated key and monitor its quota.
+
+Cooked reads no key from environment files and ships no embedded credential. A separate process retrieves the key for a confirmed review and authenticates through the `x-goog-api-key` header over certificate-verified HTTPS to `generativelanguage.googleapis.com`. It rejects redirects and suppresses raw server errors. The key stays out of recipe storage, command arguments, review previews and logs.
+
+The repository ignores environment and common key files. Enable the included local Git checks in a new checkout with `git config --local core.hooksPath .githooks`. They reject environment files and common key signatures on commit and push. Offline tests use generated dummy values and a mocked connection.
+
 ### Recipe parts
 
 Use **+ Add part** to give a dough, filling, topping or sauce its own ingredient list and method. Leave the name blank for a single-part recipe. For a step that combines the parts, add **Assembly** and fill in only the method.
@@ -68,7 +83,7 @@ Run `.\build.ps1` from PowerShell in the project directory. The script syncs the
 * Recipes, edits, source excerpts and photos live in `%LOCALAPPDATA%\Cooked`. Close the app and copy that entire folder to back up the library.
 * Online imports contact the video platform and media hosts. Speech recognition and optical character recognition run locally. The first transcription may download the multilingual Whisper tiny model (about 75 MB). Its cache lives in `.models` beside the source or executable. Keep the application in a writable directory.
 * Recipe parsing uses English headings, quantities and cooking verbs. Narration without a written recipe, mixed languages and fast-changing overlays can leave gaps. Review quantities, yields and steps before saving.
-* This version supports a local library. Optional cloud analysis is planned.
+* This version supports a local library. Gemini review requires an explicit request for each draft.
 
 ## Verify the build
 

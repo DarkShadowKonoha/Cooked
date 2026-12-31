@@ -203,6 +203,42 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.js("ingredientRows.length"),1)
         self.assertEqual(self.js("scaled[0]"),"2 cups stock")
 
+    def test_gemini_is_opt_in(self):
+        with patch("main.WindowsVault") as vault, patch.object(self.library,"improve",return_value="") as review:
+            vault.return_value.read.return_value = True
+            self.js('review({title:"My pancakes", creator:"Private name", evidence:"Add 2 cups milk.", notes:"My secret notes", ingredients:"Milk", steps:"Combine."})')
+            vault.assert_not_called()
+            self.js('improveButton.clicked()')
+            self.assertEqual(self.js("improveSheet.phase"), "confirm")
+            self.assertNotIn("Private name", self.js("payload.text"))
+            self.assertNotIn("My secret notes", self.js("payload.text"))
+            self.assertIn("2 cups milk",self.js("payload.text"))
+            review.assert_not_called()
+            self.js('payload.text="Only this reviewed snippet"; improveSheet.send()')
+            self.assertEqual(review.call_args.args[1], "Only this reviewed snippet")
+            self.assertEqual(self.js("improveSheet.phase"), "sending")
+            self.library.suggestionsReady.emit({"items":[
+                dict(part=0, kind="quantity", text="2 cups milk", original="Milk", after="", quote="Add 2 cups milk"),
+                dict(part=0, kind="step", text="Bake.", original="", after="Combine.", quote="Bake.")
+            ]})
+            self.assertEqual(self.js("improveSheet.phase"), "results")
+            self.assertEqual(self.js("ingredients.text"), "Milk")
+            self.js("improveSheet.selectChange(0); improveSheet.applyChanges()")
+            self.assertEqual(self.js("ingredients.text"), "2 cups milk")
+            self.assertEqual(self.js("method.text"), "Combine.")
+            self.assertFalse(self.library.recipes())
+
+    def test_local_key_controls(self):
+        with patch("main.WindowsVault") as vault, patch.object(self.library,"improve") as send:
+            vault.return_value.read.return_value = None
+            self.js('review({title:"Soup"}); improveButton.clicked()')
+            self.assertEqual(self.js("improveSheet.phase"), "key")
+            self.assertTrue(self.js("tokenEntry.echoMode === TextInput.Password"))
+            self.js('tokenEntry.text="dummy"; improveSheet.storeKey()')
+            self.assertEqual(self.js("tokenEntry.text"), "")
+            send.assert_not_called()
+            self.js("improveSheet.close()")
+
     def test_desktop(self):
         self.js('importer.open()')
         self.js('importer.close(); review({title:"Soup", evidence:"Serves 2\\nIngredients\\n1 cup stock\\nMethod\\nBoil."})')
